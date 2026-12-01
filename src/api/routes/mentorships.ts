@@ -193,10 +193,41 @@ export async function updateMentorship(
 }
 
 /**
- * If the current user is a MentorshipAdmin or MentoershipOperator, return all
- * mentorships of the mentee. Otherwise, return only the mentorship of the
- * mentee where the current user is the mentor.
+ * If the current user is a MentorshipAdmin or MentorshipOperator, return all
+ * mentorships of the mentee. Otherwise, return only the mentorships of the
+ * mentee where the current user is the mentor, and forbid requesting ended
+ * transactional mentorships.
  */
+export async function listMentorshipsForMenteeImpl(
+  me: Pick<User, "id" | "roles">,
+  menteeId: string,
+  includeEndedTransactional: boolean,
+  transaction?: Transaction,
+) {
+  const isPrivileged = isPermitted(me.roles, [
+    "MentorshipAdmin",
+    "MentorshipOperator",
+  ]);
+
+  if (includeEndedTransactional && !isPrivileged) {
+    throw noPermissionError("一对一匹配", menteeId);
+  }
+
+  return (
+    await db.Mentorship.findAll({
+      where: {
+        menteeId,
+        ...(isPrivileged ? {} : { mentorId: me.id }),
+      },
+      attributes: mentorshipAttributes,
+      include: mentorshipInclude,
+      transaction,
+    })
+  ).filter(
+    (m) => includeEndedTransactional || !isEndedTransactionalMentorship(m),
+  );
+}
+
 const listMentorshipsForMentee = procedure
   .use(authUser())
   .input(
@@ -208,22 +239,10 @@ const listMentorshipsForMentee = procedure
   .output(z.array(zMentorship))
   .query(
     async ({ ctx: { me }, input: { menteeId, includeEndedTransactional } }) => {
-      const isPrivileged = isPermitted(me.roles, [
-        "MentorshipAdmin",
-        "MentorshipOperator",
-      ]);
-
-      return (
-        await db.Mentorship.findAll({
-          where: {
-            menteeId,
-            ...(isPrivileged ? {} : { mentorId: me.id }),
-          },
-          attributes: mentorshipAttributes,
-          include: mentorshipInclude,
-        })
-      ).filter(
-        (m) => includeEndedTransactional || !isEndedTransactionalMentorship(m),
+      return await listMentorshipsForMenteeImpl(
+        me,
+        menteeId,
+        includeEndedTransactional,
       );
     },
   );
