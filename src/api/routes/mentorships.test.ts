@@ -8,9 +8,11 @@ import sinon from "sinon";
 import {
   auditLastMentorshipMeetings,
   createMentorship,
+  listMentorshipsForMenteeImpl,
   updateMentorship,
   updateMentorshipSchedule,
 } from "./mentorships";
+import { TRPCError } from "@trpc/server";
 import invariant from "shared/invariant";
 import { oneOnOneYellowThreshold } from "shared/Mentorship";
 
@@ -346,5 +348,138 @@ describe("updateMentorshipSchedule", () => {
       );
     }
     void expect(errorThrown).to.be.true;
+  });
+});
+
+describe("listMentorshipsForMenteeImpl", () => {
+  let transaction: Transaction;
+  let mentee: Awaited<ReturnType<typeof db.User.create>>;
+  let endedMentor: Awaited<ReturnType<typeof db.User.create>>;
+  let activeMentor: Awaited<ReturnType<typeof db.User.create>>;
+  let admin: Awaited<ReturnType<typeof db.User.create>>;
+  let operator: Awaited<ReturnType<typeof db.User.create>>;
+
+  beforeEach(async () => {
+    transaction = await sequelize.transaction();
+    const suffix = Date.now();
+    mentee = await db.User.create(
+      {
+        email: `list-mentee-${suffix}@test.com`,
+        name: "ListMentee",
+        roles: ["Mentee"],
+      },
+      { transaction },
+    );
+    endedMentor = await db.User.create(
+      {
+        email: `list-ended-mentor-${suffix}@test.com`,
+        name: "EndedMentor",
+        roles: ["Mentor"],
+      },
+      { transaction },
+    );
+    activeMentor = await db.User.create(
+      {
+        email: `list-active-mentor-${suffix}@test.com`,
+        name: "ActiveMentor",
+        roles: ["Mentor"],
+      },
+      { transaction },
+    );
+    admin = await db.User.create(
+      {
+        email: `list-admin-${suffix}@test.com`,
+        name: "ListAdmin",
+        roles: ["MentorshipAdmin"],
+      },
+      { transaction },
+    );
+    operator = await db.User.create(
+      {
+        email: `list-operator-${suffix}@test.com`,
+        name: "ListOperator",
+        roles: ["MentorshipOperator"],
+      },
+      { transaction },
+    );
+
+    const pastEndsAt = moment().subtract(1, "day").toDate();
+    await createMentorship(
+      endedMentor.id,
+      mentee.id,
+      true,
+      pastEndsAt,
+      transaction,
+    );
+    await createMentorship(
+      activeMentor.id,
+      mentee.id,
+      false,
+      null,
+      transaction,
+    );
+  });
+
+  afterEach(async () => {
+    await transaction.rollback();
+  });
+
+  it("forbids non-privileged includeEndedTransactional", async () => {
+    let caught: unknown;
+    try {
+      await listMentorshipsForMenteeImpl(
+        endedMentor,
+        mentee.id,
+        true,
+        transaction,
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).to.be.instanceOf(TRPCError);
+    expect((caught as TRPCError).code).to.equal("FORBIDDEN");
+    expect((caught as TRPCError).message).to.equal(
+      `没有权限访问一对一匹配 ${mentee.id}。`,
+    );
+  });
+
+  it("returns only active mentorships for non-privileged callers", async () => {
+    const endedRes = await listMentorshipsForMenteeImpl(
+      endedMentor,
+      mentee.id,
+      false,
+      transaction,
+    );
+    expect(endedRes).to.have.length(0);
+
+    const activeRes = await listMentorshipsForMenteeImpl(
+      activeMentor,
+      mentee.id,
+      false,
+      transaction,
+    );
+    expect(activeRes).to.have.length(1);
+    expect(activeRes[0].mentor.id).to.equal(activeMentor.id);
+  });
+
+  it("allows privileged callers to include ended", async () => {
+    for (const privileged of [admin, operator]) {
+      const all = await listMentorshipsForMenteeImpl(
+        privileged,
+        mentee.id,
+        true,
+        transaction,
+      );
+      expect(all).to.have.length(2);
+
+      const activeOnly = await listMentorshipsForMenteeImpl(
+        privileged,
+        mentee.id,
+        false,
+        transaction,
+      );
+      expect(activeOnly).to.have.length(1);
+      expect(activeOnly[0].mentor.id).to.equal(activeMentor.id);
+    }
   });
 });
