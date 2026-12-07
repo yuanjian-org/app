@@ -1275,6 +1275,88 @@ describe("listMentorStatsImpl", () => {
   });
 });
 
+describe("mentor mentorship counts in transaction", () => {
+  let transaction: Transaction;
+
+  beforeEach(async () => {
+    transaction = await sequelize.transaction();
+  });
+
+  afterEach(async () => {
+    await transaction.rollback();
+  });
+
+  it("counts uncommitted ongoing relational mentorships", async () => {
+    const mentor = await db.User.create(
+      {
+        email: `tx-mentor-${crypto.randomUUID()}@test.com`,
+        name: "事务导师",
+        roles: ["Mentor"],
+        pinyin: "shi wu dao shi",
+        preference: { mentor: { 最多匹配学生: 2 } },
+      },
+      { transaction },
+    );
+    const futureEndsAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const pastEndsAt = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    const menteeIds = await Promise.all(
+      [1, 2, 3, 4].map(async (idx) => {
+        const u = await db.User.create(
+          {
+            email: `tx-mentee-${idx}-${crypto.randomUUID()}@test.com`,
+            name: `事务学生${idx}`,
+            roles: ["Mentee"],
+          },
+          { transaction },
+        );
+        return u.id;
+      }),
+    );
+
+    // 2 ongoing relational mentorships (null and future endsAt) should
+    // exhaust capacity 2; ended relational and transactional rows should not.
+    await db.Mentorship.bulkCreate(
+      [
+        {
+          mentorId: mentor.id,
+          menteeId: menteeIds[0],
+          transactional: false,
+          endsAt: null,
+        },
+        {
+          mentorId: mentor.id,
+          menteeId: menteeIds[1],
+          transactional: false,
+          endsAt: futureEndsAt,
+        },
+        {
+          mentorId: mentor.id,
+          menteeId: menteeIds[2],
+          transactional: false,
+          endsAt: pastEndsAt,
+        },
+        {
+          mentorId: mentor.id,
+          menteeId: menteeIds[3],
+          transactional: true,
+          endsAt: null,
+        },
+      ],
+      { transaction },
+    );
+
+    const mentors = await usersModule.listMentorsImpl(transaction);
+    const listed = mentors.find((m) => m.user.id === mentor.id);
+    void expect(listed).to.not.be.undefined;
+    void expect(listed?.relational).to.be.false;
+
+    const stats = await usersModule.listMentorStatsImpl(transaction);
+    const stat = stats.find((s) => s.user.id === mentor.id);
+    void expect(stat).to.not.be.undefined;
+    expect(stat?.mentorships).to.equal(2);
+  });
+});
+
 describe("isPermittedtoAccessMentee", () => {
   let transaction: Transaction;
 
