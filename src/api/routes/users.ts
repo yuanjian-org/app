@@ -363,7 +363,7 @@ export async function listMentorsImpl(
     transaction,
   });
 
-  const user2mentorships = await getUser2MentorshipCount();
+  const user2mentorships = await getUser2MentorshipCount(transaction);
 
   return users.map((u) => {
     const transactional = u.roles.includes("TransactionalMentor");
@@ -414,7 +414,7 @@ export async function listMentorStatsImpl(
     transaction,
   });
 
-  const user2mentorships = await getUser2MentorshipCount();
+  const user2mentorships = await getUser2MentorshipCount(transaction);
   const ret = users.map((u) => ({
     user: u,
     mentorships: user2mentorships[u.id] ?? 0,

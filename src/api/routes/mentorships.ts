@@ -277,17 +277,22 @@ async function getLastMeetingStartedAtImpl(
 }
 
 /**
- * Return a map from user to the number of mentorships of this user as a mentor
+ * Return a map from mentor ID to the number of ongoing relational
+ * mentorships for that mentor.
  */
-export async function getUser2MentorshipCount() {
+export async function getUser2MentorshipCount(transaction?: Transaction) {
   return (
     await db.Mentorship.findAll({
-      where: { endsAt: null },
+      where: {
+        transactional: false,
+        ...whereMentorshipIsOngoing(),
+      },
       attributes: [
         "mentorId",
         [sequelize.fn("COUNT", sequelize.col("mentorId")), "count"],
       ],
       group: ["mentorId"],
+      transaction,
     })
   ).reduce<{ [key: string]: number }>((acc, cur) => {
     acc[cur.mentorId] = Number.parseInt(cur.getDataValue("count"));

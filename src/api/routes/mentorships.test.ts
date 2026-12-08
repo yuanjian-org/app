@@ -8,6 +8,7 @@ import sinon from "sinon";
 import {
   auditLastMentorshipMeetings,
   createMentorship,
+  getUser2MentorshipCount,
   updateMentorship,
   updateMentorshipSchedule,
 } from "./mentorships";
@@ -346,5 +347,99 @@ describe("updateMentorshipSchedule", () => {
       );
     }
     void expect(errorThrown).to.be.true;
+  });
+});
+
+describe("getUser2MentorshipCount", () => {
+  let transaction: Transaction;
+
+  beforeEach(async () => {
+    transaction = await sequelize.transaction();
+  });
+
+  afterEach(async () => {
+    await transaction.rollback();
+  });
+
+  it("counts ongoing relational mentorships within transaction", async () => {
+    const suffix = Date.now();
+    const mentor = await db.User.create(
+      {
+        email: `count-mentor-${suffix}@test.com`,
+        name: "CountMentor",
+        roles: ["Mentor"],
+      },
+      { transaction },
+    );
+    const otherMentor = await db.User.create(
+      {
+        email: `count-other-${suffix}@test.com`,
+        name: "OtherCountMentor",
+        roles: ["Mentor"],
+      },
+      { transaction },
+    );
+
+    const mentees = await Promise.all(
+      [1, 2, 3, 4, 5, 6].map((idx) =>
+        db.User.create(
+          {
+            email: `count-mentee-${idx}-${suffix}@test.com`,
+            name: `CountMentee${idx}`,
+            roles: ["Mentee"],
+          },
+          { transaction },
+        ),
+      ),
+    );
+
+    const future = moment().add(7, "days").toDate();
+    const past = moment().subtract(7, "days").toDate();
+
+    await db.Mentorship.bulkCreate(
+      [
+        {
+          mentorId: mentor.id,
+          menteeId: mentees[0].id,
+          transactional: false,
+          endsAt: null,
+        },
+        {
+          mentorId: mentor.id,
+          menteeId: mentees[1].id,
+          transactional: false,
+          endsAt: future,
+        },
+        {
+          mentorId: mentor.id,
+          menteeId: mentees[2].id,
+          transactional: false,
+          endsAt: past,
+        },
+        {
+          mentorId: mentor.id,
+          menteeId: mentees[3].id,
+          transactional: true,
+          endsAt: future,
+        },
+        {
+          mentorId: mentor.id,
+          menteeId: mentees[4].id,
+          transactional: true,
+          endsAt: null,
+        },
+        {
+          mentorId: otherMentor.id,
+          menteeId: mentees[5].id,
+          transactional: true,
+          endsAt: null,
+        },
+      ],
+      { transaction },
+    );
+
+    const counts = await getUser2MentorshipCount(transaction);
+    expect(counts[mentor.id]).to.equal(2);
+    void expect(counts[otherMentor.id]).to.be.undefined;
   });
 });
