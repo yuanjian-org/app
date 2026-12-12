@@ -26,11 +26,14 @@ import { email } from "../../api/email";
 import { checkAndDeleteIdToken } from "../../api/checkAndDeleteIdToken";
 import _ from "lodash";
 import { isPasswordProhibited } from "shared/Role";
+import { enforceCaptchaIfRequired, recordOtpSendAttempt } from "../captcha";
+
 export async function sendImpl(
   idType: IdType,
   id: string,
   ip: string | undefined,
   transaction: Transaction,
+  captchaToken?: string,
 ) {
   // Security input validation: prevent invalid/malformed email or phone from
   // polluting the database or sending unnecessary external SMS/email requests.
@@ -57,8 +60,8 @@ export async function sendImpl(
   const idField = idType === "phone" ? "phone" : "email";
   /**
    * Rate limit by either client IP or the target phone/email.
-   * Note that once the user successfully consume a token, the rate limit will
-   * be reset.
+   * Check the 60s cooldown before verifying CAPTCHA so an early click does not
+   * prematurely consume a user's single-use CAPTCHA token.
    */
   const last = await db.IdToken.findOne({
     where: {
@@ -75,6 +78,11 @@ export async function sendImpl(
     throw generalBadRequestError("验证码发送过于频繁，请稍后再试。");
   }
 
+  await enforceCaptchaIfRequired(
+    { scope: "otp-send", ip, idType, id, transaction },
+    captchaToken,
+  );
+
   const token = await generateToken();
   const existingToken = await db.IdToken.findOne({
     where: { [idField]: id },
@@ -87,6 +95,7 @@ export async function sendImpl(
     { ip, [idField]: id, token, failedAttempts: 0 },
     { transaction },
   );
+  await recordOtpSendAttempt({ ip, idType, id, transaction });
 
   if (idType === "phone") {
     await sms("yaD264", idTokenInternationalSmsTemplateId, [
@@ -116,10 +125,16 @@ export async function sendImpl(
  */
 const send = procedure
   .use(ip())
-  .input(z.object({ idType: zIdType, id: z.string() }))
-  .mutation(async ({ input: { idType, id }, ctx: { ip } }) => {
+  .input(
+    z.object({
+      idType: zIdType,
+      id: z.string(),
+      captchaToken: z.string().optional(),
+    }),
+  )
+  .mutation(async ({ input: { idType, id, captchaToken }, ctx: { ip } }) => {
     await sequelize.transaction(async (transaction) => {
-      await sendImpl(idType, id, ip, transaction);
+      await sendImpl(idType, id, ip, transaction, captchaToken);
     });
   });
 
@@ -261,25 +276,44 @@ export async function updateMyPhoneAndPreference(
 }
 
 const resetPassword = procedure
+  .use(ip())
   .input(
     z.object({
       idType: zIdType,
       id: z.string(),
       token: z.string(),
       password: z.string(),
+      captchaToken: z.string().optional(),
     }),
   )
-  .mutation(async ({ input: { idType, id, token, password } }) => {
-    if (!isValidPassword(password)) {
-      throw generalBadRequestError("密码不合要求。");
-    }
-    // Keep this slow function outside the transaction.
-    const hashed = await hash(password, 10);
+  .mutation(
+    async ({
+      input: { idType, id, token, password, captchaToken },
+      ctx: { ip },
+    }) => {
+      if (!isValidPassword(password)) {
+        throw generalBadRequestError("密码不合要求。");
+      }
+      if (idType === "phone" && !isValidPhone(id)) {
+        throw generalBadRequestError("请输入有效的手机号码。");
+      }
+      if (idType === "email" && !isValidEmail(id)) {
+        throw generalBadRequestError("请输入有效的邮箱地址。");
+      }
 
-    await sequelize.transaction(async (transaction) => {
-      await resetPasswordImpl(idType, id, token, hashed, transaction);
-    });
-  });
+      await enforceCaptchaIfRequired(
+        { scope: "auth", ip, idType, id },
+        captchaToken,
+      );
+
+      // Keep this slow function outside the transaction and after CAPTCHA.
+      const hashed = await hash(password, 10);
+
+      await sequelize.transaction(async (transaction) => {
+        await resetPasswordImpl(idType, id, token, hashed, transaction, ip);
+      });
+    },
+  );
 
 export async function resetPasswordImpl(
   idType: IdType,
@@ -287,6 +321,7 @@ export async function resetPasswordImpl(
   token: string,
   hashedPassword: string,
   transaction: Transaction,
+  ip?: string,
 ) {
   if (idType === "phone") {
     if (!isValidPhone(id)) {
@@ -300,7 +335,7 @@ export async function resetPasswordImpl(
 
   const idField = idType === "phone" ? "phone" : "email";
 
-  await checkAndDeleteIdToken(idType, id, token);
+  await checkAndDeleteIdToken(idType, id, token, { ip });
   let user = await db.User.findOne({
     where: { [idField]: id },
     attributes: ["id", "roles"],

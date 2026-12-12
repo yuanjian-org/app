@@ -11,7 +11,7 @@ import { isPermitted } from "../../../shared/Role";
 import { noPermissionError } from "../../../api/errors";
 import { NextApiRequest, NextApiResponse } from "next";
 import { adapter } from "../../../api/auth/adapter";
-import providers from "../../../api/auth/providers";
+import { getProviders } from "../../../api/auth/providers";
 import { isSafeCallbackUrl } from "../../../shared/callbackUrl";
 
 declare module "next-auth" {
@@ -41,7 +41,7 @@ export function authOptions(req?: NextApiRequest): NextAuthOptions {
       strategy: "jwt",
     },
 
-    providers,
+    providers: getProviders(req),
 
     pages: {
       signIn: "/auth/login",

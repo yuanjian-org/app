@@ -15,6 +15,8 @@ import { toast } from "react-toastify";
 import { IdType } from "shared/IdType";
 import { EmailInput } from "pages/auth/login";
 import { useTranslation } from "next-i18next/pages";
+import LoginCaptcha, { useAdaptiveCaptcha } from "./LoginCaptcha";
+import { isCaptchaErrorMessage } from "shared/captcha";
 
 export type IdTokenInputsState = {
   id: string;
@@ -37,11 +39,35 @@ export default function IdTokenInputs({
   const [countdown, setCountdown] = useState(0);
   const [loading, setLoading] = useState(false);
 
+  const isValidId = (val: string) =>
+    idType === "phone" ? isValidPhone(val) : isValidEmail(val);
+  const isValidState = (val: string, tok: string) =>
+    isValidId(val) && tok.length === tokenLength;
+
+  const captcha = useAdaptiveCaptcha({
+    scope: "otp-send",
+    idType,
+    id,
+    isIdValid: isValidId(id),
+    enabled: countdown === 0,
+  });
+
+  const showSendCaptcha = countdown === 0 && captcha.required;
+  const canSendToken =
+    isValidId(id) &&
+    countdown === 0 &&
+    (!showSendCaptcha || Boolean(captcha.captchaToken));
+
   const sendToken = async () => {
     setLoading(true);
     try {
-      await trpc.idTokens.send.mutate({ idType, id });
+      await trpc.idTokens.send.mutate({
+        idType,
+        id,
+        ...(captcha.captchaToken ? { captchaToken: captcha.captchaToken } : {}),
+      });
       toast.success("验证码已发送，请注意查收。");
+      captcha.clearAfterSuccess();
 
       setCountdown(tokenMinSendIntervalInSeconds);
 
@@ -55,15 +81,17 @@ export default function IdTokenInputs({
           return prev - 1;
         });
       }, 1000);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : undefined;
+      if (isCaptchaErrorMessage(errMsg)) {
+        await captcha.forceRequire();
+      } else {
+        await captcha.refreshStatus();
+      }
     } finally {
       setLoading(false);
     }
   };
-
-  const isValidId = (id: string) =>
-    idType === "phone" ? isValidPhone(id) : isValidEmail(id);
-  const isValidState = (id: string, token: string) =>
-    isValidId(id) && token.length === tokenLength;
 
   return (
     <>
@@ -72,12 +100,12 @@ export default function IdTokenInputs({
           <PhoneInput
             value={id}
             onChange={(v) => {
-              const id = v.trim();
-              setId(id);
+              const nextId = v.trim();
+              setId(nextId);
               onStateChange({
-                id,
+                id: nextId,
                 token,
-                isValid: isValidState(id, token),
+                isValid: isValidState(nextId, token),
               });
             }}
           />
@@ -85,17 +113,26 @@ export default function IdTokenInputs({
           <EmailInput
             value={id}
             onChange={(v) => {
-              const id = v.trim();
-              setId(id);
+              const nextId = v.trim();
+              setId(nextId);
               onStateChange({
-                id,
+                id: nextId,
                 token,
-                isValid: isValidState(id, token),
+                isValid: isValidState(nextId, token),
               });
             }}
           />
         )}
       </FormControl>
+      {showSendCaptcha && (
+        <LoginCaptcha
+          required={captcha.required}
+          challenge={captcha.challenge}
+          resetKey={captcha.resetKey}
+          onVerified={captcha.setCaptchaToken}
+          requestFreshChallenge={captcha.requestFreshChallenge}
+        />
+      )}
       <FormControl>
         <InputGroup>
           <Input
@@ -105,19 +142,19 @@ export default function IdTokenInputs({
             type="text"
             isDisabled={!isValidId(id)}
             onChange={(e) => {
-              const token = e.target.value.trim();
-              setToken(token);
+              const nextToken = e.target.value.trim();
+              setToken(nextToken);
               onStateChange({
                 id,
-                token,
-                isValid: isValidState(id, token),
+                token: nextToken,
+                isValid: isValidState(id, nextToken),
               });
             }}
           />
           <InputRightElement w={buttonWidth}>
             <Button
               w={buttonWidth}
-              isDisabled={!isValidId(id) || countdown > 0}
+              isDisabled={!canSendToken}
               onClick={sendToken}
               isLoading={loading}
             >

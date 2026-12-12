@@ -51,6 +51,8 @@ import { loginCallbackUrl } from "shared/loginUrl";
 
 import T from "components/T";
 import getI18nProps from "components/getI18nProps";
+import LoginCaptcha, { useAdaptiveCaptcha } from "components/LoginCaptcha";
+import { isCaptchaErrorMessage } from "shared/captcha";
 
 function useCallbackUrl() {
   const router = useRouter();
@@ -91,12 +93,12 @@ export default function Page({ wechatQRAppId, ssoEnabled }: ServerSideProps) {
   }
 }
 
-function formatSignInError(err: any) {
+function formatSignInError(err: unknown) {
   console.log("Error during sign-in", err);
-  return `糟糕，登录时发生系统错误，请联系客服：${err}`;
+  return `糟糕，登录时发生系统错误，请联系客服：${String(err)}`;
 }
 
-function toastSignInError(err: any) {
+function toastSignInError(err: unknown) {
   toast.error(formatSignInError(err));
 }
 
@@ -278,13 +280,22 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
   const [password, setPassword] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
-  const isValidInput =
+  const isIdFormatValid = (val: string) =>
+    idType === "email" ? isValidEmail(val) : isValidPhone(val);
+
+  const activeId = reset ? (resetState?.id ?? "") : id;
+  const captcha = useAdaptiveCaptcha({
+    scope: "auth",
+    idType,
+    id: activeId,
+    isIdValid: isIdFormatValid(activeId),
+  });
+
+  const isValidCredentials =
     isValidPassword(password) &&
-    (reset
-      ? !!resetState?.isValid
-      : idType === "email"
-        ? isValidEmail(id)
-        : isValidPhone(id));
+    (reset ? !!resetState?.isValid : isIdFormatValid(id));
+  const isValidInput =
+    isValidCredentials && (!captcha.required || Boolean(captcha.captchaToken));
 
   const submit = async () => {
     setIsLoading(true);
@@ -298,15 +309,27 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
 
   const doReset = async () => {
     invariant(resetState?.isValid, "resetState is invalid");
-    await trpc.idTokens.resetPassword.mutate({
-      idType,
-      id: resetState.id,
-      token: resetState.token,
-      password,
-    });
-    setReset(false);
-    setPassword("");
-    toast.success("密码重置成功，请使用新密码登录。");
+    try {
+      await trpc.idTokens.resetPassword.mutate({
+        idType,
+        id: resetState.id,
+        token: resetState.token,
+        password,
+        ...(captcha.captchaToken ? { captchaToken: captcha.captchaToken } : {}),
+      });
+      captcha.clearAfterSuccess();
+      setReset(false);
+      setPassword("");
+      toast.success("密码重置成功，请使用新密码登录。");
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : undefined;
+      if (isCaptchaErrorMessage(errMsg)) {
+        await captcha.forceRequire();
+      } else {
+        await captcha.refreshStatus();
+      }
+      throw err;
+    }
   };
 
   const doSignIn = async () => {
@@ -315,6 +338,7 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
         idType,
         id,
         password,
+        ...(captcha.captchaToken ? { captchaToken: captcha.captchaToken } : {}),
         callbackUrl,
         // Display errors on the same page
         redirect: false,
@@ -322,9 +346,18 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
       if (!res || res.error) {
         console.log("Login failed. res:", res);
         if (res?.error === "CredentialsSignin") {
-          toast.error("登录失败，请检查邮箱和密码。");
+          toast.error(
+            idType === "phone"
+              ? "登录失败，请检查手机号和密码。"
+              : "登录失败，请检查邮箱和密码。",
+          );
+          await captcha.refreshStatus();
+        } else if (res && isCaptchaErrorMessage(res.error)) {
+          toast.error(res.error);
+          await captcha.forceRequire();
         } else {
           toastSignInError(res?.error);
+          await captcha.refreshStatus();
         }
       } else {
         // Redirect manually as we disabled next-auth redirect above.
@@ -332,6 +365,7 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
       }
     } catch (err) {
       toastSignInError(err);
+      await captcha.refreshStatus();
     }
   };
 
@@ -367,6 +401,14 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
         submit={submit}
       />
 
+      <LoginCaptcha
+        required={captcha.required}
+        challenge={captcha.challenge}
+        resetKey={captcha.resetKey}
+        onVerified={captcha.setCaptchaToken}
+        requestFreshChallenge={captcha.requestFreshChallenge}
+      />
+
       <HStack w="full" spacing={4}>
         <Link
           w="50%"
@@ -400,7 +442,7 @@ export function EmailInput({
 }: {
   value: string;
   onChange: (value: string) => void;
-  submit?: () => any;
+  submit?: () => void | Promise<void>;
   isDisabled?: boolean;
   autoFocus?: boolean;
 }) {
@@ -439,7 +481,7 @@ export function PasswordInput({
   password: string;
   setPassword: (password: string) => void;
   isValidInput: boolean;
-  submit: () => any;
+  submit: () => void | Promise<void>;
   autoFocus?: boolean;
   placeholder?: string;
 } & InputGroupProps) {
@@ -484,6 +526,21 @@ function IdTokenPanel({ idType }: { idType: IdType }) {
   const [state, setState] = useState<IdTokenInputsState>();
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
+  const currentId = state?.id ?? "";
+  const isCurrentIdValid =
+    idType === "phone" ? isValidPhone(currentId) : isValidEmail(currentId);
+
+  const captcha = useAdaptiveCaptcha({
+    scope: "auth",
+    idType,
+    id: currentId,
+    isIdValid: isCurrentIdValid,
+  });
+
+  const canSubmit =
+    Boolean(state?.isValid) &&
+    (!captcha.required || Boolean(captcha.captchaToken));
+
   const submit = async () => {
     invariant(state?.isValid, "state is invalid");
     setIsLoading(true);
@@ -492,6 +549,7 @@ function IdTokenPanel({ idType }: { idType: IdType }) {
         idType,
         id: state.id,
         token: state.token,
+        ...(captcha.captchaToken ? { captchaToken: captcha.captchaToken } : {}),
         callbackUrl,
         // Display errors on the same page
         redirect: false,
@@ -502,8 +560,13 @@ function IdTokenPanel({ idType }: { idType: IdType }) {
           toast.error(
             `登录失败，请检查${idType === "phone" ? "手机号" : "邮箱"}和验证码。`,
           );
+          await captcha.refreshStatus();
+        } else if (res && isCaptchaErrorMessage(res.error)) {
+          toast.error(res.error);
+          await captcha.forceRequire();
         } else {
           toastSignInError(res?.error);
+          await captcha.refreshStatus();
         }
       } else {
         // Redirect manually as we disabled next-auth redirect above.
@@ -511,6 +574,7 @@ function IdTokenPanel({ idType }: { idType: IdType }) {
       }
     } catch (err) {
       toastSignInError(err);
+      await captcha.refreshStatus();
     } finally {
       setIsLoading(false);
     }
@@ -520,10 +584,17 @@ function IdTokenPanel({ idType }: { idType: IdType }) {
     <>
       <VStack spacing={sectionSpacing} my={sectionSpacing}>
         <IdTokenInputs idType={idType} onStateChange={setState} />
+        <LoginCaptcha
+          required={captcha.required}
+          challenge={captcha.challenge}
+          resetKey={captcha.resetKey}
+          onVerified={captcha.setCaptchaToken}
+          requestFreshChallenge={captcha.requestFreshChallenge}
+        />
         <Button
           variant="brand"
           width="full"
-          isDisabled={!state?.isValid}
+          isDisabled={!canSubmit}
           isLoading={isLoading}
           onClick={submit}
         >

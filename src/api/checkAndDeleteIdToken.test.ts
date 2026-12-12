@@ -16,6 +16,16 @@ describe("checkAndDeleteIdToken", () => {
     await db.IdToken.destroy({
       where: { [Op.or]: [{ phone: testPhone }, { email: testEmail }] },
     });
+    await db.LoginAttempt.destroy({
+      where: {
+        key: {
+          [Op.in]: [
+            `auth:id:phone:${testPhone}`,
+            `auth:id:email:${testEmail.toLowerCase()}`,
+          ],
+        },
+      },
+    });
     await db.User.destroy({
       where: { [Op.or]: [{ phone: testPhone }, { email: testEmail }] },
     });
@@ -352,5 +362,45 @@ describe("checkAndDeleteIdToken", () => {
       where: { email: testEmail },
     });
     void expect(tokenRecord).to.not.equal(null);
+  });
+
+  it("records LoginAttempt on failure and clears on success", async () => {
+    const testIp = "198.51.100.77";
+    await createTestIdToken("email", testEmail, testToken);
+
+    try {
+      try {
+        await checkAndDeleteIdToken("email", testEmail, "000000", {
+          ip: testIp,
+        });
+        expect.fail("Expected wrong token to fail");
+      } catch (err) {
+        expect((err as Error).message).to.equal("邮箱验证码错误。");
+      }
+
+      const targetAttempt = await db.LoginAttempt.findOne({
+        where: { key: `auth:id:email:${testEmail}` },
+      });
+      const ipAttempt = await db.LoginAttempt.findOne({
+        where: { key: `auth:ip:${testIp}` },
+      });
+      expect(targetAttempt?.count).to.equal(1);
+      expect(ipAttempt?.count).to.equal(1);
+
+      await checkAndDeleteIdToken("email", testEmail, testToken, {
+        ip: testIp,
+      });
+
+      const clearedTarget = await db.LoginAttempt.findOne({
+        where: { key: `auth:id:email:${testEmail}` },
+      });
+      const preservedIp = await db.LoginAttempt.findOne({
+        where: { key: `auth:ip:${testIp}` },
+      });
+      expect(clearedTarget).to.equal(null);
+      expect(preservedIp?.count).to.equal(1);
+    } finally {
+      await db.LoginAttempt.destroy({ where: { key: `auth:ip:${testIp}` } });
+    }
   });
 });
