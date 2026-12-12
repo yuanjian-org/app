@@ -973,156 +973,14 @@ function MentorshipsEditor({
                 </Tr>
               </Thead>
               <Tbody>
-                {mentorships.map((m) => {
-                  return (
-                    <Tr key={m.id}>
-                      {/* 导师 */}
-                      <Td>{formatUserName(m.mentor.name)}</Td>
-
-                      {/* 类型 */}
-                      <Td>{m.transactional ? "不定期" : "一对一"}</Td>
-
-                      {/* 状态 */}
-                      <Td>
-                        {!m.endsAt ? (
-                          "进行中"
-                        ) : compareDate(m.endsAt, new Date()) < 0 ? (
-                          <HStack>
-                            <MentorshipStatusIcon m={m} />
-                            <Text>
-                              <T>已于</T>
-                              {prettifyDate(m.endsAt)}
-                              <T>结束</T>
-                            </Text>
-                          </HStack>
-                        ) : (
-                          <HStack>
-                            <MentorshipStatusIcon m={m} />
-                            <Text>
-                              <T>将于</T>
-                              {prettifyDate(m.endsAt)}
-                              <T>结束</T>
-                            </Text>
-                          </HStack>
-                        )}
-                      </Td>
-
-                      {/* 操作 */}
-                      <Td>
-                        <HStack spacing={6}>
-                          {m.transactional ? (
-                            <>
-                              {/* 不定期 */}
-                              {m.endsAt &&
-                              compareDate(m.endsAt, new Date()) < 0 ? (
-                                <Link
-                                  onClick={() =>
-                                    setConfirmationModelProps({
-                                      message: "确定重新开始吗？",
-                                      onConfirm: () =>
-                                        updateMentorship(
-                                          m.id,
-                                          true,
-                                          newTransactionalMentorshipEndsAt(),
-                                        ),
-                                    })
-                                  }
-                                >
-                                  <T>重新开始</T>
-                                </Link>
-                              ) : (
-                                <>
-                                  <Link
-                                    onClick={() =>
-                                      setConfirmationModelProps({
-                                        message: "确定立即结束吗？",
-                                        onConfirm: () =>
-                                          updateMentorship(
-                                            m.id,
-                                            true,
-                                            moment()
-                                              .subtract(1, "minutes")
-                                              .toDate(),
-                                          ),
-                                      })
-                                    }
-                                  >
-                                    <T>立即结束</T>
-                                  </Link>
-
-                                  <Link
-                                    onClick={() =>
-                                      setConfirmationModelProps({
-                                        message: "确定延期结束吗？",
-                                        onConfirm: () =>
-                                          updateMentorship(
-                                            m.id,
-                                            true,
-                                            newTransactionalMentorshipEndsAt(),
-                                          ),
-                                      })
-                                    }
-                                  >
-                                    <T>延期结束</T>
-                                  </Link>
-                                </>
-                              )}
-
-                              <Link
-                                onClick={() =>
-                                  setConfirmationModelProps({
-                                    message:
-                                      "确定转成一对一吗？【注意】导师无法从一对一转回不定期。",
-                                    onConfirm: () =>
-                                      updateMentorship(m.id, false, null),
-                                  })
-                                }
-                              >
-                                <T>转成一对一</T>
-                              </Link>
-                            </>
-                          ) : (
-                            <>
-                              {/* 一对一 */}
-                              {m.endsAt &&
-                              compareDate(m.endsAt, new Date()) < 0 ? (
-                                <Link
-                                  onClick={() =>
-                                    setConfirmationModelProps({
-                                      message: "确定重新开始吗？",
-                                      onConfirm: () =>
-                                        updateMentorship(m.id, false, null),
-                                    })
-                                  }
-                                >
-                                  <T>重新开始</T>
-                                </Link>
-                              ) : (
-                                <Link
-                                  onClick={() =>
-                                    setConfirmationModelProps({
-                                      message: "确定立即结束吗？",
-                                      onConfirm: () =>
-                                        updateMentorship(
-                                          m.id,
-                                          false,
-                                          moment()
-                                            .subtract(1, "minutes")
-                                            .toDate(),
-                                        ),
-                                    })
-                                  }
-                                >
-                                  <T>立即结束</T>
-                                </Link>
-                              )}
-                            </>
-                          )}
-                        </HStack>
-                      </Td>
-                    </Tr>
-                  );
-                })}
+                {mentorships.map((m) => (
+                  <MentorshipEditorRow
+                    key={m.id}
+                    mentorship={m}
+                    updateMentorship={updateMentorship}
+                    requestConfirm={setConfirmationModelProps}
+                  />
+                ))}
               </Tbody>
             </Table>
           </TableContainer>
@@ -1157,6 +1015,102 @@ function MentorshipsEditor({
         </ModalFooter>
       </ModalContent>
     </ModalWithBackdrop>
+  );
+}
+
+/**
+ * Table row for a single mentorship in MentorshipsEditor, rendering its type,
+ * status, and confirmation-gated state transition actions.
+ */
+function MentorshipEditorRow({
+  mentorship: m,
+  updateMentorship,
+  requestConfirm,
+}: {
+  mentorship: Mentorship;
+  updateMentorship: (
+    mentorshipId: string,
+    transactional: boolean,
+    endsAt: Date | null,
+  ) => Promise<void>;
+  requestConfirm: (props: PartialConfirmationModelProps) => void;
+}) {
+  const ended = isEnded(m.endsAt);
+
+  const confirmAction = (
+    label: React.ReactNode,
+    message: string,
+    transactional: boolean,
+    getEndsAt: () => Date | null,
+  ) => (
+    <Link
+      onClick={() =>
+        requestConfirm({
+          message,
+          onConfirm: () => updateMentorship(m.id, transactional, getEndsAt()),
+        })
+      }
+    >
+      {label}
+    </Link>
+  );
+
+  return (
+    <Tr>
+      {/* 导师 */}
+      <Td>{formatUserName(m.mentor.name)}</Td>
+
+      {/* 类型 */}
+      <Td>{m.transactional ? "不定期" : "一对一"}</Td>
+
+      {/* 状态 */}
+      <Td>
+        {!m.endsAt ? (
+          "进行中"
+        ) : (
+          <HStack>
+            <MentorshipStatusIcon m={m} />
+            <Text>
+              {ended ? <T>已于</T> : <T>将于</T>}
+              {prettifyDate(m.endsAt)}
+              <T>结束</T>
+            </Text>
+          </HStack>
+        )}
+      </Td>
+
+      {/* 操作 */}
+      <Td>
+        <HStack spacing={6}>
+          {ended
+            ? confirmAction(
+                <T>重新开始</T>,
+                "确定重新开始吗？",
+                m.transactional,
+                () =>
+                  m.transactional ? newTransactionalMentorshipEndsAt() : null,
+              )
+            : confirmAction(
+                <T>立即结束</T>,
+                "确定立即结束吗？",
+                m.transactional,
+                () => moment().subtract(1, "minutes").toDate(),
+              )}
+          {m.transactional &&
+            !ended &&
+            confirmAction(<T>延期结束</T>, "确定延期结束吗？", true, () =>
+              newTransactionalMentorshipEndsAt(),
+            )}
+          {m.transactional &&
+            confirmAction(
+              <T>转成一对一</T>,
+              "确定转成一对一吗？【注意】导师无法从一对一转回不定期。",
+              false,
+              () => null,
+            )}
+        </HStack>
+      </Td>
+    </Tr>
   );
 }
 
