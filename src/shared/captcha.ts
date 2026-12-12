@@ -177,31 +177,152 @@ export function formatCaptchaSolution(
   return `${challengeToken}.${nonce}`;
 }
 
+const sha256Init = [
+  0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
+  0x1f83d9ab, 0x5be0cd19,
+];
+
+/**
+ * Returns a fast hasher that computes the first 32-bit word of
+ * SHA-256(`${salt}:${nonce}`), or null if the input layout is unsupported.
+ *
+ * Optimized for the server's 32-hex-char salt: the whole message fits in one
+ * 64-byte block, and the first 8 message words (the salt) never change, so
+ * the first 8 compression rounds are precomputed once ("midstate"). Per nonce
+ * only the nonce bytes are written into a reused buffer, with no allocations
+ * besides `String(nonce)`.
+ */
+export function createPowHasher(
+  salt: string,
+): ((nonce: string) => number) | null {
+  const prefix = sharedTextEncoder.encode(`${salt}:`);
+  // Need >= 32 constant bytes for the midstate and room for a 20-digit nonce
+  // plus padding (0x80 and the 8-byte length) within one block.
+  if (prefix.length < 32 || prefix.length + 20 + 9 > 64) {
+    return null;
+  }
+  const block = new Uint8Array(64);
+  block.set(prefix);
+  const w = new Uint32Array(64);
+  const readWord = (i: number) =>
+    ((block[i * 4] << 24) |
+      (block[i * 4 + 1] << 16) |
+      (block[i * 4 + 2] << 8) |
+      block[i * 4 + 3]) >>>
+    0;
+  for (let i = 0; i < 8; i++) {
+    w[i] = readWord(i);
+  }
+
+  let [ma, mb, mc, md, me, mf, mg, mh] = sha256Init;
+  for (let i = 0; i < 8; i++) {
+    const s1 = rotr(me, 6) ^ rotr(me, 11) ^ rotr(me, 25);
+    const ch = (me & mf) ^ (~me & mg);
+    const temp1 = (mh + s1 + ch + SHA256_K[i] + w[i]) >>> 0;
+    const s0 = rotr(ma, 2) ^ rotr(ma, 13) ^ rotr(ma, 22);
+    const maj = (ma & mb) ^ (ma & mc) ^ (mb & mc);
+    mh = mg;
+    mg = mf;
+    mf = me;
+    me = (md + temp1) >>> 0;
+    md = mc;
+    mc = mb;
+    mb = ma;
+    ma = (temp1 + ((s0 + maj) >>> 0)) >>> 0;
+  }
+
+  return (nonce: string) => {
+    const len = prefix.length + nonce.length;
+    block.fill(0, prefix.length, 62);
+    for (let i = 0; i < nonce.length; i++) {
+      block[prefix.length + i] = nonce.charCodeAt(i);
+    }
+    block[len] = 0x80;
+    const bitLen = len * 8;
+    block[62] = bitLen >>> 8;
+    block[63] = bitLen & 0xff;
+
+    for (let i = 8; i < 16; i++) {
+      w[i] = readWord(i);
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+
+    let a = ma;
+    let b = mb;
+    let c = mc;
+    let d = md;
+    let e = me;
+    let f = mf;
+    let g = mg;
+    let h = mh;
+    for (let i = 8; i < 64; i++) {
+      const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + s1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + ((s0 + maj) >>> 0)) >>> 0;
+    }
+    return (sha256Init[0] + a) >>> 0;
+  };
+}
+
 export type SolveCaptchaOptions = {
+  /** Max hashes per slice before yielding (also bounded by time budget). */
   chunkSize?: number;
   shouldAbort?: () => boolean;
 };
 
+/** Main-thread time budget per slice, roughly one animation frame. */
+const solveSliceBudgetMs = 16;
+const timeCheckInterval = 1024;
+
 /**
- * Solves a Proof-of-Work challenge in small non-blocking slices so the browser
- * main thread stays responsive during verification.
+ * Solves a Proof-of-Work challenge in time-budgeted slices so the browser
+ * main thread stays responsive during verification. Yielding by elapsed time
+ * rather than per fixed iteration count keeps the number of yields (each
+ * subject to the browser's >=4ms nested-timer clamp) small.
  */
 export async function solveCaptchaChallenge(
   challenge: Pick<CaptchaChallenge, "challengeToken" | "salt" | "difficulty">,
   options?: SolveCaptchaOptions,
 ): Promise<string> {
-  const chunkSize = options?.chunkSize ?? 2048;
+  const chunkSize = options?.chunkSize ?? Number.MAX_SAFE_INTEGER;
+  const { salt, difficulty } = challenge;
+  const fastHasher = difficulty <= 32 ? createPowHasher(salt) : null;
+  const isSolution = fastHasher
+    ? (candidate: string) => Math.clz32(fastHasher(candidate)) >= difficulty
+    : (candidate: string) => verifyProofOfWork(salt, candidate, difficulty);
   let nonce = 0;
 
   while (true) {
     if (options?.shouldAbort?.()) {
       throw new Error("CAPTCHA_SOLVE_ABORTED");
     }
+    const sliceStart = Date.now();
     const end = nonce + chunkSize;
     for (; nonce < end; nonce++) {
       const candidate = String(nonce);
-      if (verifyProofOfWork(challenge.salt, candidate, challenge.difficulty)) {
+      if (isSolution(candidate)) {
         return formatCaptchaSolution(challenge.challengeToken, candidate);
+      }
+      if (
+        nonce % timeCheckInterval === timeCheckInterval - 1 &&
+        Date.now() - sliceStart >= solveSliceBudgetMs
+      ) {
+        nonce++;
+        break;
       }
     }
     await new Promise<void>((resolve) => {

@@ -59,8 +59,15 @@ export async function checkAndDeleteIdToken(
     const idText = idType === "phone" ? "手机" : "邮箱";
     if (!dbToken) {
       // When no OTP was ever requested for `id` and caller IP is known,
-      // attribute the probe strictly to the caller IP so an attacker cannot
-      // force CAPTCHA onto uninvolved victim identifiers at zero cost.
+      // attribute the probe strictly to the caller IP: there is no OTP to
+      // guess, so the target ID gains nothing worth protecting.
+      //
+      // Note that this does not prevent an attacker with many IPs from
+      // forcing CAPTCHA onto a victim ID: a wrong password for any ID still
+      // records `auth:id:*` (see the password provider). That risk is
+      // accepted because the CAPTCHA is low-friction, target-driven
+      // difficulty is capped at maxCaptchaDifficulty, and reaching password
+      // lockout requires a solved CAPTCHA for every attempt after the first.
       if (cleanIp) {
         await recordAuthFailure({ ip: cleanIp, transaction });
       } else {

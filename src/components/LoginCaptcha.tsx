@@ -12,6 +12,7 @@ import { IdType } from "shared/IdType";
 import {
   CaptchaChallenge,
   CaptchaScope,
+  CaptchaStatus,
   maxTargetIdLength,
   solveCaptchaChallenge,
 } from "shared/captcha";
@@ -34,8 +35,17 @@ export type AdaptiveCaptchaController = {
   clearAfterSuccess: () => void;
 };
 
-const defaultQueryStatus: typeof trpc.captcha.getStatus.query = (input) =>
-  trpc.captcha.getStatus.query(input);
+type QueryCaptchaStatus = (input: {
+  scope: CaptchaScope;
+  idType: IdType | null;
+  id: string | null;
+}) => Promise<CaptchaStatus>;
+
+// Passive polling: suppress global error toasts for transient failures.
+const defaultQueryStatus: QueryCaptchaStatus = (input) =>
+  trpc.captcha.getStatus.mutate(input, {
+    context: { skipErrorToast: true },
+  });
 
 const defaultCreateChallenge: typeof trpc.captcha.createChallenge.mutate = (
   input,
@@ -61,7 +71,7 @@ export function useAdaptiveCaptcha({
   id: string;
   isIdValid: boolean;
   enabled?: boolean;
-  queryStatus?: typeof trpc.captcha.getStatus.query;
+  queryStatus?: QueryCaptchaStatus;
   createChallenge?: typeof trpc.captcha.createChallenge.mutate;
 }): AdaptiveCaptchaController {
   const [required, setRequired] = useState(false);

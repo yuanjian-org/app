@@ -4,6 +4,7 @@ import {
   captchaInvalidMessage,
   captchaRequiredMessage,
   countLeadingZeroBits,
+  createPowHasher,
   isCaptchaErrorMessage,
   sha256Bytes,
   solveCaptchaChallenge,
@@ -91,5 +92,36 @@ describe("shared/captcha", () => {
       false,
     );
     expect(isCaptchaErrorMessage(null)).to.equal(false);
+  });
+
+  it("fast PoW hasher matches Node crypto for server-style salts", () => {
+    for (let i = 0; i < 20; i++) {
+      const salt = crypto.randomBytes(16).toString("hex");
+      const hasher = createPowHasher(salt);
+      expect(hasher).to.not.equal(null);
+      const nonces = ["0", "7", String(i * 99991), "12345678901234567890"];
+      for (const nonce of nonces) {
+        const expected = crypto
+          .createHash("sha256")
+          .update(`${salt}:${nonce}`)
+          .digest()
+          .readUInt32BE(0);
+        expect(hasher!(nonce)).to.equal(expected);
+      }
+    }
+    // Unsupported layouts fall back to the generic path.
+    expect(createPowHasher("short")).to.equal(null);
+    expect(createPowHasher("x".repeat(40))).to.equal(null);
+  });
+
+  it("solves with non-server salts via the generic fallback", async () => {
+    const challenge = {
+      challengeToken: "h.s",
+      salt: "short-salt",
+      difficulty: 8,
+    };
+    const solution = await solveCaptchaChallenge(challenge);
+    const nonce = solution.slice("h.s.".length);
+    expect(verifyProofOfWork(challenge.salt, nonce, 8)).to.equal(true);
   });
 });

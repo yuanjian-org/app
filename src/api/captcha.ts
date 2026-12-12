@@ -24,13 +24,13 @@ export const captchaChallengeTtlMs = 5 * 60 * 1000;
 export const baseCaptchaDifficulty = 15;
 export const escalatedCaptchaDifficulty = 17;
 /**
- * Upper bound for progressive difficulty. Proof-of-Work is a cost multiplier
- * for scripted attackers, not a human check: native code solves even this
- * ceiling quickly, while the in-browser solver still finishes in about a
- * second. Per-account lockout (authAccountLockoutThreshold) remains the hard
- * limit on password guessing.
+ * Upper bound for progressive difficulty (about 262k expected hashes, i.e.
+ * roughly 0.5-2 seconds for the in-browser solver on typical devices).
+ * Proof-of-Work is a cost multiplier for scripted attackers, not a human
+ * check: native code solves even this ceiling quickly. Per-account lockout
+ * (authAccountLockoutThreshold) remains the hard limit on password guessing.
  */
-export const maxCaptchaDifficulty = 20;
+export const maxCaptchaDifficulty = 18;
 const maxIpLength = 128;
 
 export type CaptchaCheckContext = {
@@ -425,7 +425,8 @@ export async function getCaptchaRequirement(ctx: CaptchaCheckContext): Promise<{
     transaction: ctx.transaction,
   });
 
-  let maxAuthCount = 0;
+  let ipAuthCount = 0;
+  let targetAuthCount = 0;
   let maxOtpCount = 0;
   let targetPasswordFailures = 0;
   for (const row of rows) {
@@ -433,23 +434,33 @@ export async function getCaptchaRequirement(ctx: CaptchaCheckContext): Promise<{
       maxOtpCount = Math.max(maxOtpCount, row.count);
     } else if (row.key.startsWith("pwd-lockout:")) {
       targetPasswordFailures = row.count;
+    } else if (row.key.startsWith("auth:ip:")) {
+      ipAuthCount = row.count;
     } else {
-      maxAuthCount = Math.max(maxAuthCount, row.count);
+      targetAuthCount = row.count;
     }
   }
 
-  const effectiveAuthCount =
+  const maxAuthCount = Math.max(ipAuthCount, targetAuthCount);
+  const targetCount =
     ctx.scope === "auth"
-      ? Math.max(maxAuthCount, targetPasswordFailures)
-      : maxAuthCount;
+      ? Math.max(targetAuthCount, targetPasswordFailures)
+      : targetAuthCount;
   const required =
     ctx.scope === "otp-send"
       ? maxOtpCount >= otpSendCaptchaThreshold ||
         maxAuthCount >= authCaptchaThreshold
-      : effectiveAuthCount >= authCaptchaThreshold;
+      : Math.max(ipAuthCount, targetCount) >= authCaptchaThreshold;
 
-  const peakCount = Math.max(effectiveAuthCount, maxOtpCount);
-  const difficulty = computeCaptchaDifficulty(peakCount);
+  // Difficulty escalates progressively only with failures against the target
+  // ID. IP-driven escalation is capped at escalatedCaptchaDifficulty so users
+  // behind a busy shared NAT (campus, office, CGNAT) are not pushed to the
+  // ceiling by other people's typos. OTP send counts (mostly successful
+  // sends) never raise difficulty; the send cooldown already throttles them.
+  const difficulty = Math.max(
+    Math.min(escalatedCaptchaDifficulty, computeCaptchaDifficulty(ipAuthCount)),
+    computeCaptchaDifficulty(targetCount),
+  );
 
   return { required, difficulty, targetPasswordFailures };
 }
@@ -457,7 +468,7 @@ export async function getCaptchaRequirement(ctx: CaptchaCheckContext): Promise<{
 /**
  * Base difficulty below the escalation threshold, then escalated difficulty
  * plus one bit per doubling of the failure count, capped at
- * maxCaptchaDifficulty. E.g. 3 → 17, 6 → 18, 12 → 19, 24+ → 20.
+ * maxCaptchaDifficulty. E.g. 2 → 15, 3 → 17, 6+ → 18.
  */
 export function computeCaptchaDifficulty(peakCount: number): number {
   if (peakCount < captchaEscalationThreshold) {

@@ -396,24 +396,63 @@ describe("api/captcha", function () {
     expect(computeCaptchaDifficulty(6)).to.equal(
       escalatedCaptchaDifficulty + 1,
     );
-    expect(computeCaptchaDifficulty(12)).to.equal(
-      escalatedCaptchaDifficulty + 2,
-    );
-    expect(computeCaptchaDifficulty(24)).to.equal(maxCaptchaDifficulty);
+    expect(computeCaptchaDifficulty(6)).to.equal(maxCaptchaDifficulty);
     expect(computeCaptchaDifficulty(10000)).to.equal(maxCaptchaDifficulty);
   });
 
-  it("raises required difficulty for heavy IP-level failures", async () => {
+  it("caps IP-driven difficulty but escalates target-driven", async () => {
     const ip = `198.18.${Math.floor(Math.random() * 250)}.${
       Math.floor(Math.random() * 250) + 1
     }`;
-    createdKeys.push(`auth:ip:${ip}`);
+    const email = `progressive-${randomUUID()}@example.com`;
+    createdKeys.push(`auth:ip:${ip}`, `auth:id:email:${email}`);
+
+    // Many failures behind a shared IP (e.g. campus NAT) for other IDs.
     for (let i = 0; i < 12; i++) {
       await recordAuthFailure({ ip });
     }
-    const requirement = await getCaptchaRequirement({ scope: "auth", ip });
+    const ipOnly = await getCaptchaRequirement({
+      scope: "auth",
+      ip,
+      idType: "email",
+      id: email,
+    });
+    expect(ipOnly.required).to.equal(true);
+    expect(ipOnly.difficulty).to.equal(escalatedCaptchaDifficulty);
+
+    // Repeated failures against the target ID escalate to the ceiling.
+    for (let i = 0; i < 6; i++) {
+      await recordAuthFailure({ idType: "email", id: email });
+    }
+    const targeted = await getCaptchaRequirement({
+      scope: "auth",
+      ip,
+      idType: "email",
+      id: email,
+    });
+    expect(targeted.difficulty).to.equal(maxCaptchaDifficulty);
+  });
+
+  it("does not raise difficulty from OTP send counts", async () => {
+    const ip = `198.18.${Math.floor(Math.random() * 250)}.${
+      Math.floor(Math.random() * 250) + 1
+    }`;
+    const phone = `+86137${String(Math.floor(Math.random() * 1e8)).padStart(
+      8,
+      "0",
+    )}`;
+    createdKeys.push(`otp-send:ip:${ip}`, `otp-send:id:phone:${phone}`);
+    for (let i = 0; i < 6; i++) {
+      await recordOtpSendAttempt({ ip, idType: "phone", id: phone });
+    }
+    const requirement = await getCaptchaRequirement({
+      scope: "otp-send",
+      ip,
+      idType: "phone",
+      id: phone,
+    });
     expect(requirement.required).to.equal(true);
-    expect(requirement.difficulty).to.equal(escalatedCaptchaDifficulty + 2);
+    expect(requirement.difficulty).to.equal(baseCaptchaDifficulty);
   });
 
   it("rejects tokens above the maximum difficulty", async () => {

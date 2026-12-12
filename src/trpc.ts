@@ -26,8 +26,10 @@ const errorToastLink: TRPCLink<ApiRouter> = () => {
         error(err: TRPCClientError<ApiRouter>) {
           console.log("TRPC got an error:", err);
 
-          // Assume UI will manually handle this error.
-          if (err.data?.code !== "CONFLICT") {
+          // Assume UI will manually handle this error. Callers may also opt
+          // out via `context: { skipErrorToast: true }`, e.g. for passive
+          // background polling.
+          if (err.data?.code !== "CONFLICT" && !op.context.skipErrorToast) {
             // When Vercel's gateway times oute (504), it inserts the following
             // text in the response body which TRPC simply can't parse. When
             // this happens, TRPC also doesn't give us the HTTP status code.

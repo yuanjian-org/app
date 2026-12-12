@@ -325,11 +325,13 @@ describe("LoginCaptcha component", () => {
   it("preserves verified UI across remount and expires in hook", async () => {
     // Mint expiresAt dynamically on each status/challenge fetch so the 200ms
     // initial status debounce does not consume the token's remaining lifetime.
+    // The controller expires tokens 2000ms early, leaving a generous ~1500ms
+    // margin for solving and remounting even on a slow CI runner.
     const mintShortChallenge = (): CaptchaChallenge => ({
       ...sampleChallenge,
       challengeToken: "short.sig",
       difficulty: 6,
-      expiresAt: Date.now() + 2250,
+      expiresAt: Date.now() + 3500,
     });
 
     const seenIds: Array<string | null> = [];
@@ -402,8 +404,8 @@ describe("LoginCaptcha component", () => {
       getByTestId("hook-token").textContent?.startsWith("short.sig."),
     ).to.equal(true);
 
-    // Unmount and immediately remount while ~250ms remain before pre-expiry:
-    // widget must render as verified.
+    // Unmount and immediately remount before pre-expiry: widget must render
+    // as verified.
     rtl.fireEvent.click(getByLabelText("toggle-mount"));
     expect(queryByTestId("login-captcha-verified")).to.equal(null);
     rtl.fireEvent.click(getByLabelText("toggle-mount"));
@@ -412,19 +414,23 @@ describe("LoginCaptcha component", () => {
     // Unmount again and let the controller's pre-expiry timer fire while the
     // widget is unmounted: token must clear and remount back in idle state.
     rtl.fireEvent.click(getByLabelText("toggle-mount"));
-    await rtl.act(async () => {
-      await new Promise((r) => setTimeout(r, 340));
-    });
-    expect(getByTestId("hook-token").textContent).to.equal("none");
+    await rtl.waitFor(
+      () => expect(getByTestId("hook-token").textContent).to.equal("none"),
+      { timeout: 5000 },
+    );
 
     rtl.fireEvent.click(getByLabelText("toggle-mount"));
     expect(queryByTestId("login-captcha-trigger")).to.not.equal(null);
 
     // Oversized >320-char email must clamp to id: null during status polling.
+    const seenBefore = seenIds.length;
     rtl.fireEvent.click(getByLabelText("set-oversized-id"));
-    await rtl.act(async () => {
-      await new Promise((r) => setTimeout(r, 260));
-    });
-    expect(seenIds[seenIds.length - 1]).to.equal(null);
+    await rtl.waitFor(
+      () => {
+        expect(seenIds.length).to.be.greaterThan(seenBefore);
+        expect(seenIds[seenIds.length - 1]).to.equal(null);
+      },
+      { timeout: 3000 },
+    );
   });
 });
