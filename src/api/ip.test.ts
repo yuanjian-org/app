@@ -1,6 +1,6 @@
 import { expect } from "chai";
 import sinon from "sinon";
-import { ip } from "./ip";
+import { ip, resolveClientIp } from "./ip";
 
 describe("ip() middleware", () => {
   let envProxySettings: string | undefined;
@@ -66,5 +66,60 @@ describe("ip() middleware", () => {
     // 10.0.0.5 is not trusted, so proxy-addr rejects the header and fallback
     // kicks in
     expect(next.firstCall.args[0].ctx.ip).to.equal("10.0.0.5");
+  });
+});
+
+describe("resolveClientIp", () => {
+  const origTrustedProxies = process.env.TRUSTED_PROXIES;
+
+  afterEach(() => {
+    if (origTrustedProxies === undefined) {
+      delete process.env.TRUSTED_PROXIES;
+    } else {
+      process.env.TRUSTED_PROXIES = origTrustedProxies;
+    }
+  });
+
+  it("returns undefined when req or remoteAddress is missing", () => {
+    expect(resolveClientIp(undefined)).to.equal(undefined);
+    expect(resolveClientIp({ headers: {} })).to.equal(undefined);
+  });
+
+  it("parses X-Forwarded-For when socket has IP and connection is {}", () => {
+    delete process.env.TRUSTED_PROXIES;
+    const resolved = resolveClientIp({
+      headers: { "x-forwarded-for": "203.0.113.42" },
+      connection: {},
+      socket: { remoteAddress: "127.0.0.1" },
+    });
+    expect(resolved).to.equal("203.0.113.42");
+  });
+
+  it("extracts rightmost untrusted hop across trusted proxies", () => {
+    delete process.env.TRUSTED_PROXIES;
+    const resolved = resolveClientIp({
+      headers: { "x-forwarded-for": "198.51.100.9, 203.0.113.55, 10.0.0.2" },
+      socket: { remoteAddress: "127.0.0.1" },
+    });
+    expect(resolved).to.equal("203.0.113.55");
+  });
+
+  it("ignores spoofed X-Forwarded-For from untrusted direct peers", () => {
+    delete process.env.TRUSTED_PROXIES;
+    const resolved = resolveClientIp({
+      headers: { "x-forwarded-for": "198.51.100.1" },
+      connection: { remoteAddress: "203.0.113.99" },
+    });
+    expect(resolved).to.equal("203.0.113.99");
+  });
+
+  it("honors custom TRUSTED_PROXIES environment configuration", () => {
+    process.env.TRUSTED_PROXIES = "203.0.113.99, 127.0.0.1";
+    const resolved = resolveClientIp({
+      headers: { "x-forwarded-for": "198.51.100.77" },
+      connection: {},
+      socket: { remoteAddress: "203.0.113.99" },
+    });
+    expect(resolved).to.equal("198.51.100.77");
   });
 });

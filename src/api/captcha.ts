@@ -10,8 +10,10 @@ import {
   captchaInvalidMessage,
   captchaRequiredMessage,
   countLeadingZeroBits,
+  maxTargetIdLength,
 } from "shared/captcha";
 
+export { maxTargetIdLength };
 export const authCaptchaThreshold = 1;
 export const otpSendCaptchaThreshold = 2;
 export const captchaEscalationThreshold = 3;
@@ -20,7 +22,6 @@ export const captchaWindowMs = 15 * 60 * 1000;
 export const captchaChallengeTtlMs = 5 * 60 * 1000;
 export const baseCaptchaDifficulty = 15;
 export const escalatedCaptchaDifficulty = 17;
-export const maxTargetIdLength = 320;
 const maxIpLength = 128;
 
 export type CaptchaCheckContext = {

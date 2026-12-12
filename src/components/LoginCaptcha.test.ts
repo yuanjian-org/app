@@ -359,23 +359,32 @@ describe("LoginCaptcha component", () => {
   });
 
   it("preserves verified UI across remount and expires in hook", async () => {
-    const shortLivedChallenge: CaptchaChallenge = {
+    // Mint expiresAt dynamically on each status/challenge fetch so the 200ms
+    // initial status debounce does not consume the token's remaining lifetime.
+    const mintShortChallenge = (): CaptchaChallenge => ({
       ...sampleChallenge,
       challengeToken: "short.sig",
       difficulty: 6,
-      expiresAt: Date.now() + 2120,
-    };
+      expiresAt: Date.now() + 2250,
+    });
 
-    const queryStatus = () =>
-      Promise.resolve({ required: true, challenge: shortLivedChallenge });
-    const createChallenge = () => Promise.resolve(shortLivedChallenge);
+    const seenIds: Array<string | null> = [];
+    const queryStatus = ({ id }: { id: string | null }) => {
+      seenIds.push(id);
+      return Promise.resolve({
+        required: true,
+        challenge: mintShortChallenge(),
+      });
+    };
+    const createChallenge = () => Promise.resolve(mintShortChallenge());
 
     function RemountHarness() {
       const [showWidget, setShowWidget] = React.useState(true);
+      const [currentId, setCurrentId] = React.useState("remount@example.com");
       const captcha = mod.useAdaptiveCaptcha({
         scope: "auth",
         idType: "email",
-        id: "remount@example.com",
+        id: currentId,
         isIdValid: true,
         queryStatus,
         createChallenge,
@@ -391,6 +400,15 @@ describe("LoginCaptcha component", () => {
             onClick: () => setShowWidget((v) => !v),
           },
           "toggle",
+        ),
+        React.createElement(
+          "button",
+          {
+            type: "button",
+            "aria-label": "set-oversized-id",
+            onClick: () => setCurrentId(`${"a".repeat(350)}@example.com`),
+          },
+          "oversize",
         ),
         React.createElement(
           "div",
@@ -420,7 +438,8 @@ describe("LoginCaptcha component", () => {
       getByTestId("hook-token").textContent?.startsWith("short.sig."),
     ).to.equal(true);
 
-    // Unmount and immediately remount: widget must render as verified.
+    // Unmount and immediately remount while ~250ms remain before pre-expiry:
+    // widget must render as verified.
     rtl.fireEvent.click(getByLabelText("toggle-mount"));
     expect(queryByTestId("login-captcha-verified")).to.equal(null);
     rtl.fireEvent.click(getByLabelText("toggle-mount"));
@@ -430,11 +449,18 @@ describe("LoginCaptcha component", () => {
     // widget is unmounted: token must clear and remount back in idle state.
     rtl.fireEvent.click(getByLabelText("toggle-mount"));
     await rtl.act(async () => {
-      await new Promise((r) => setTimeout(r, 220));
+      await new Promise((r) => setTimeout(r, 340));
     });
     expect(getByTestId("hook-token").textContent).to.equal("none");
 
     rtl.fireEvent.click(getByLabelText("toggle-mount"));
     expect(queryByTestId("login-captcha-trigger")).to.not.equal(null);
+
+    // Oversized >320-char email must clamp to id: null during status polling.
+    rtl.fireEvent.click(getByLabelText("set-oversized-id"));
+    await rtl.act(async () => {
+      await new Promise((r) => setTimeout(r, 260));
+    });
+    expect(seenIds[seenIds.length - 1]).to.equal(null);
   });
 });

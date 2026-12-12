@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const captchaRequiredMessage = "请先完成安全验证。";
 export const captchaInvalidMessage = "安全验证无效或已过期，请重新验证。";
+export const maxTargetIdLength = 320;
 
 export const zCaptchaScope = z.enum(["auth", "otp-send"]);
 export type CaptchaScope = z.infer<typeof zCaptchaScope>;

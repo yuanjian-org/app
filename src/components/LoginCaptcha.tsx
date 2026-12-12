@@ -12,6 +12,7 @@ import { IdType } from "shared/IdType";
 import {
   CaptchaChallenge,
   CaptchaScope,
+  maxTargetIdLength,
   solveCaptchaChallenge,
 } from "shared/captcha";
 import T from "./T";
@@ -69,7 +70,9 @@ export function useAdaptiveCaptcha({
   const [solvedExpiresAt, setSolvedExpiresAt] = useState<number | null>(null);
   const [resetKey, setResetKey] = useState(0);
 
-  const targetId = isIdValid ? id.trim() : null;
+  const trimmedId = id.trim();
+  const targetId =
+    isIdValid && trimmedId.length <= maxTargetIdLength ? trimmedId : null;
   const contextKey = `${scope}:${idType}:${targetId ?? ""}`;
 
   const contextKeyRef = useRef(contextKey);

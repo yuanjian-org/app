@@ -32,7 +32,8 @@ export function resolveClientIp(
     // trusted proxies.
     const normalizedReq = {
       headers: req.headers,
-      connection: req.connection ?? { remoteAddress },
+      socket: { remoteAddress },
+      connection: { remoteAddress },
     } as IncomingMessage;
     return proxyaddr(normalizedReq, trustedProxies);
   } catch {
@@ -48,11 +49,13 @@ export function resolveClientIp(
 export const ip = () =>
   middleware(async ({ ctx, next }) => {
     const clientIp = resolveClientIp(ctx.req);
+    const remoteAddress =
+      ctx.req.connection?.remoteAddress ?? ctx.req.socket?.remoteAddress;
 
     console.log(
       `ip() middleware resolved client IP: ${clientIp}` +
         ` | X-Forwarded-For: ${ctx.req.headers["x-forwarded-for"]}` +
-        ` | remoteAddress: ${ctx.req.connection?.remoteAddress}`,
+        ` | remoteAddress: ${remoteAddress}`,
     );
 
     return await next({

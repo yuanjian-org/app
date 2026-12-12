@@ -1060,7 +1060,7 @@ describe("idTokens adaptive CAPTCHA protection", function () {
   it("allows 2 OTP sends and requires CAPTCHA on the 3rd", async () => {
     const transaction = await sequelize.transaction();
     sinon.stub(emailModule, "email").resolves();
-    sinon.stub(tokenModule, "generateToken").resolves(123456);
+    sinon.stub(tokenModule, "generateToken").resolves("123456");
 
     const targetEmail = `otp-send-${randomUUID()}@example.com`;
     const ip = `198.51.100.${Math.floor(Math.random() * 200) + 10}`;
@@ -1248,7 +1248,7 @@ describe("idTokens adaptive CAPTCHA protection", function () {
     const smsStub = sinon.stub(smsModule, "sms").callsFake(async () => {
       await new Promise((r) => setTimeout(r, 25));
     });
-    sinon.stub(tokenModule, "generateToken").resolves(123456);
+    sinon.stub(tokenModule, "generateToken").resolves("123456");
 
     const caller = idTokensRouter.createCaller({
       req: {

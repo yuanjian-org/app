@@ -63,14 +63,14 @@ export async function sendImpl(
   }
 
   // Serialize concurrent OTP send requests sharing the same IP or target ID so
-  // parallel bursts cannot bypass the 60s cooldown or otpSendCaptchaThreshold.
+  // parallel bursts cannot bypass the send cooldown or otpSendCaptchaThreshold.
   await acquireOtpSendLocks({ ip, idType, id, transaction });
 
   const idField = idType === "phone" ? "phone" : "email";
   /**
    * Rate limit by either client IP or the target phone/email.
-   * Check the 60s cooldown before verifying CAPTCHA so an early click does not
-   * prematurely consume a user's single-use CAPTCHA token.
+   * Check the send cooldown before verifying CAPTCHA so an early click does
+   * not prematurely consume a user's single-use CAPTCHA token.
    */
   const last = await db.IdToken.findOne({
     where: {
