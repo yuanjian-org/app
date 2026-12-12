@@ -12,9 +12,9 @@ import { isPasswordProhibited } from "shared/Role";
 import { whiteLabel } from "shared/WhiteLabel";
 import WeChatProvider from "./WeChatProvider";
 import YuantuSsoProvider from "./YuantuSsoProvider";
-import { LRUCache } from "lru-cache";
 import { RequestWithIpInfo, resolveClientIp } from "../ip";
 import {
+  authAccountLockoutThreshold,
   clearTargetAuthFailures,
   enforceCaptchaIfRequired,
   recordAuthFailure,
@@ -24,20 +24,6 @@ import {
 // password set, preventing timing-based user enumeration.
 const dummyPasswordHash =
   "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
-
-const passwordMaxFailedAttempts = 10;
-const passwordLockoutMs = 15 * 60 * 1000;
-const passwordFailedAttempts = new LRUCache<
-  string,
-  { count: number; firstFailedAt: number }
->({
-  max: 50000,
-  ttl: passwordLockoutMs,
-});
-
-export function clearPasswordFailedAttemptsForTest() {
-  passwordFailedAttempts.clear();
-}
 
 function isValidIdType(value: unknown): value is IdType {
   return value === "phone" || value === "email";
@@ -80,23 +66,17 @@ export function getProviders(
           resolveClientIp(outerReq) ??
           resolveClientIp(internalReq as RequestWithIpInfo | undefined);
 
-        await enforceCaptchaIfRequired(
+        const { targetAuthFailures } = await enforceCaptchaIfRequired(
           { scope: "auth", ip: clientIp, idType, id },
           captchaToken,
         );
 
         const idField = idType === "phone" ? "phone" : "email";
         const rateLimitKey = `${idField}:${id}`;
-        const now = Date.now();
-        const attemptInfo = passwordFailedAttempts.get(rateLimitKey);
-        const isLockedOut =
-          attemptInfo !== undefined &&
-          now - attemptInfo.firstFailedAt < passwordLockoutMs &&
-          attemptInfo.count >= passwordMaxFailedAttempts;
 
-        if (isLockedOut) {
+        if (targetAuthFailures >= authAccountLockoutThreshold) {
           console.error(
-            `Password login locked out after ${passwordMaxFailedAttempts} ` +
+            `Password login locked out after ${authAccountLockoutThreshold} ` +
               `failed attempts for ${rateLimitKey}`,
           );
           await recordAuthFailure({ ip: clientIp, idType, id });
@@ -120,25 +100,15 @@ export function getProviders(
 
         if (!canUsePassword || !match) {
           await recordAuthFailure({ ip: clientIp, idType, id });
-          const prev = passwordFailedAttempts.get(rateLimitKey);
-          if (!prev || now - prev.firstFailedAt >= passwordLockoutMs) {
-            passwordFailedAttempts.set(rateLimitKey, {
-              count: 1,
-              firstFailedAt: now,
-            });
-          } else {
-            prev.count += 1;
-            if (prev.count >= passwordMaxFailedAttempts) {
-              console.error(
-                `Password login reached ${passwordMaxFailedAttempts} ` +
-                  `failed attempts for ${rateLimitKey}`,
-              );
-            }
+          if (targetAuthFailures + 1 >= authAccountLockoutThreshold) {
+            console.error(
+              `Password login reached ${authAccountLockoutThreshold} ` +
+                `failed attempts for ${rateLimitKey}`,
+            );
           }
           return null;
         }
 
-        passwordFailedAttempts.delete(rateLimitKey);
         await clearTargetAuthFailures(idType, id);
         return user;
       },
@@ -178,14 +148,8 @@ export function getProviders(
         );
 
         const idField = idType === "phone" ? "phone" : "email";
-        try {
-          await checkAndDeleteIdToken(idType, id, token);
-        } catch (err) {
-          await recordAuthFailure({ ip: clientIp, idType, id });
-          throw err;
-        }
+        await checkAndDeleteIdToken(idType, id, token, { ip: clientIp });
 
-        await clearTargetAuthFailures(idType, id);
         return await sequelize.transaction(async (transaction) => {
           let u = await db.User.findOne({
             where: { [idField]: id },

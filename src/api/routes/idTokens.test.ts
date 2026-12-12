@@ -463,6 +463,16 @@ describe("resetPasswordImpl", () => {
     await db.IdToken.destroy({
       where: { [Op.or]: [{ phone: testPhone }, { email: testEmail }] },
     });
+    await db.LoginAttempt.destroy({
+      where: {
+        key: {
+          [Op.in]: [
+            `auth:id:phone:${testPhone}`,
+            `auth:id:email:${testEmail.toLowerCase()}`,
+          ],
+        },
+      },
+    });
     sinon.restore();
   });
 
@@ -1101,7 +1111,7 @@ describe("idTokens adaptive CAPTCHA protection", function () {
     }
   });
 
-  it("enforces CAPTCHA on resetPassword after 3 failed attempts", async () => {
+  it("enforces CAPTCHA on resetPassword after 1 failed attempt", async () => {
     const targetEmail = `reset-captcha-${randomUUID()}@example.com`;
     const ip = `203.0.113.${Math.floor(Math.random() * 200) + 10}`;
     cleanupKeys.push(`auth:ip:${ip}`, `auth:id:email:${targetEmail}`);
@@ -1121,22 +1131,20 @@ describe("idTokens adaptive CAPTCHA protection", function () {
     } as never);
 
     try {
-      for (let i = 0; i < 3; i++) {
-        let wrongOtpErr: Error | undefined;
-        try {
-          await caller.resetPassword({
-            idType: "email",
-            id: targetEmail,
-            token: "111111",
-            password: "validNewPassword123",
-          });
-        } catch (e) {
-          wrongOtpErr = e as Error;
-        }
-        expect(wrongOtpErr?.message).to.include("验证码错误");
+      let wrongOtpErr: Error | undefined;
+      try {
+        await caller.resetPassword({
+          idType: "email",
+          id: targetEmail,
+          token: "111111",
+          password: "validNewPassword123",
+        });
+      } catch (e) {
+        wrongOtpErr = e as Error;
       }
+      expect(wrongOtpErr?.message).to.include("验证码错误");
 
-      // 4th attempt without CAPTCHA is blocked before checking token
+      // 2nd attempt without CAPTCHA is blocked before checking token
       let captchaErr: Error | undefined;
       try {
         await caller.resetPassword({
@@ -1170,6 +1178,56 @@ describe("idTokens adaptive CAPTCHA protection", function () {
     } finally {
       await db.IdToken.destroy({ where: { email: targetEmail } });
       await db.User.destroy({ where: { email: targetEmail } });
+    }
+  });
+
+  it("ignores role errors after valid OTP in LoginAttempt", async () => {
+    const adminEmail = `admin-reset-${randomUUID()}@example.com`;
+    const ip = `203.0.113.${Math.floor(Math.random() * 200) + 10}`;
+    cleanupKeys.push(`auth:ip:${ip}`, `auth:id:email:${adminEmail}`);
+
+    const admin = await db.User.create({
+      email: adminEmail,
+      name: "Admin Reset User",
+      roles: ["UserAdmin"],
+    });
+    await db.IdToken.create({
+      email: adminEmail,
+      token: "654321",
+      ip,
+    });
+
+    const caller = idTokensRouter.createCaller({
+      req: {
+        headers: { "x-forwarded-for": ip },
+        connection: { remoteAddress: "127.0.0.1" },
+      },
+      res: {},
+    } as never);
+
+    try {
+      let roleErr: Error | undefined;
+      try {
+        await caller.resetPassword({
+          idType: "email",
+          id: adminEmail,
+          token: "654321",
+          password: "validNewPassword123",
+        });
+      } catch (e) {
+        roleErr = e as Error;
+      }
+      expect(roleErr?.message).to.include("特权用户禁止使用密码登录");
+
+      const attempts = await db.LoginAttempt.findAll({
+        where: {
+          key: { [Op.in]: [`auth:ip:${ip}`, `auth:id:email:${adminEmail}`] },
+        },
+      });
+      expect(attempts.length).to.equal(0);
+    } finally {
+      await db.IdToken.destroy({ where: { email: adminEmail } });
+      await db.User.destroy({ where: { id: admin.id } });
     }
   });
 });

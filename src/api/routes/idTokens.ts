@@ -26,12 +26,7 @@ import { email } from "../../api/email";
 import { checkAndDeleteIdToken } from "../../api/checkAndDeleteIdToken";
 import _ from "lodash";
 import { isPasswordProhibited } from "shared/Role";
-import {
-  clearTargetAuthFailures,
-  enforceCaptchaIfRequired,
-  recordAuthFailure,
-  recordOtpSendAttempt,
-} from "../captcha";
+import { enforceCaptchaIfRequired, recordOtpSendAttempt } from "../captcha";
 
 export async function sendImpl(
   idType: IdType,
@@ -62,16 +57,11 @@ export async function sendImpl(
     }
   }
 
-  await enforceCaptchaIfRequired(
-    { scope: "otp-send", ip, idType, id, transaction },
-    captchaToken,
-  );
-
   const idField = idType === "phone" ? "phone" : "email";
   /**
    * Rate limit by either client IP or the target phone/email.
-   * Note that once the user successfully consume a token, the rate limit will
-   * be reset.
+   * Check the 60s cooldown before verifying CAPTCHA so an early click does not
+   * prematurely consume a user's single-use CAPTCHA token.
    */
   const last = await db.IdToken.findOne({
     where: {
@@ -87,6 +77,11 @@ export async function sendImpl(
   ) {
     throw generalBadRequestError("验证码发送过于频繁，请稍后再试。");
   }
+
+  await enforceCaptchaIfRequired(
+    { scope: "otp-send", ip, idType, id, transaction },
+    captchaToken,
+  );
 
   const token = await generateToken();
   const existingToken = await db.IdToken.findOne({
@@ -314,16 +309,9 @@ const resetPassword = procedure
       // Keep this slow function outside the transaction and after CAPTCHA.
       const hashed = await hash(password, 10);
 
-      try {
-        await sequelize.transaction(async (transaction) => {
-          await resetPasswordImpl(idType, id, token, hashed, transaction);
-        });
-      } catch (err) {
-        await recordAuthFailure({ ip, idType, id });
-        throw err;
-      }
-
-      await clearTargetAuthFailures(idType, id);
+      await sequelize.transaction(async (transaction) => {
+        await resetPasswordImpl(idType, id, token, hashed, transaction, ip);
+      });
     },
   );
 
@@ -333,6 +321,7 @@ export async function resetPasswordImpl(
   token: string,
   hashedPassword: string,
   transaction: Transaction,
+  ip?: string,
 ) {
   if (idType === "phone") {
     if (!isValidPhone(id)) {
@@ -346,7 +335,7 @@ export async function resetPasswordImpl(
 
   const idField = idType === "phone" ? "phone" : "email";
 
-  await checkAndDeleteIdToken(idType, id, token);
+  await checkAndDeleteIdToken(idType, id, token, { ip });
   let user = await db.User.findOne({
     where: { [idField]: id },
     attributes: ["id", "roles"],

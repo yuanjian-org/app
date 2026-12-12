@@ -12,9 +12,10 @@ import {
   countLeadingZeroBits,
 } from "shared/captcha";
 
-export const authCaptchaThreshold = 3;
+export const authCaptchaThreshold = 1;
 export const otpSendCaptchaThreshold = 2;
-export const captchaEscalationThreshold = 8;
+export const captchaEscalationThreshold = 3;
+export const authAccountLockoutThreshold = 10;
 export const captchaWindowMs = 15 * 60 * 1000;
 export const captchaChallengeTtlMs = 5 * 60 * 1000;
 export const baseCaptchaDifficulty = 15;
@@ -174,9 +175,11 @@ export async function clearTargetAuthFailures(
   });
 }
 
-export async function getCaptchaRequirement(
-  ctx: CaptchaCheckContext,
-): Promise<{ required: boolean; difficulty: number }> {
+export async function getCaptchaRequirement(ctx: CaptchaCheckContext): Promise<{
+  required: boolean;
+  difficulty: number;
+  targetAuthFailures: number;
+}> {
   const nowMs = ctx.nowMs ?? Date.now();
   const windowStartCutoff = new Date(nowMs - captchaWindowMs);
 
@@ -185,8 +188,20 @@ export async function getCaptchaRequirement(
   const allKeys = [...authKeys, ...otpKeys];
 
   if (allKeys.length === 0) {
-    return { required: false, difficulty: baseCaptchaDifficulty };
+    return {
+      required: false,
+      difficulty: baseCaptchaDifficulty,
+      targetAuthFailures: 0,
+    };
   }
+
+  const targetKey =
+    ctx.idType && ctx.id
+      ? (() => {
+          const cleanId = normalizeTargetId(ctx.idType, ctx.id);
+          return cleanId ? `auth:id:${ctx.idType}:${cleanId}` : undefined;
+        })()
+      : undefined;
 
   const rows = await db.LoginAttempt.findAll({
     where: {
@@ -199,11 +214,15 @@ export async function getCaptchaRequirement(
 
   let maxAuthCount = 0;
   let maxOtpCount = 0;
+  let targetAuthFailures = 0;
   for (const row of rows) {
     if (row.key.startsWith("otp-send:")) {
       maxOtpCount = Math.max(maxOtpCount, row.count);
     } else {
       maxAuthCount = Math.max(maxAuthCount, row.count);
+      if (targetKey && row.key === targetKey) {
+        targetAuthFailures = row.count;
+      }
     }
   }
 
@@ -219,7 +238,7 @@ export async function getCaptchaRequirement(
       ? escalatedCaptchaDifficulty
       : baseCaptchaDifficulty;
 
-  return { required, difficulty };
+  return { required, difficulty, targetAuthFailures };
 }
 
 function signChallengePayload(payload: string): string {
@@ -342,13 +361,13 @@ export async function verifyAndConsumeCaptchaToken(
 export async function enforceCaptchaIfRequired(
   ctx: CaptchaCheckContext,
   captchaToken: unknown,
-): Promise<void> {
+): Promise<{ targetAuthFailures: number }> {
   const requirement = await getCaptchaRequirement(ctx);
-  if (!requirement.required) {
-    return;
+  if (requirement.required) {
+    await verifyAndConsumeCaptchaToken(captchaToken, {
+      minDifficulty: requirement.difficulty,
+      nowMs: ctx.nowMs,
+    });
   }
-  await verifyAndConsumeCaptchaToken(captchaToken, {
-    minDifficulty: requirement.difficulty,
-    nowMs: ctx.nowMs,
-  });
+  return { targetAuthFailures: requirement.targetAuthFailures };
 }

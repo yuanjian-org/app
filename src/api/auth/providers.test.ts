@@ -3,10 +3,7 @@ import sinon from "sinon";
 import { hash } from "bcryptjs";
 import { randomUUID } from "crypto";
 import { Op } from "sequelize";
-import providers, {
-  clearPasswordFailedAttemptsForTest,
-  getProviders,
-} from "./providers";
+import providers, { getProviders } from "./providers";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
 import * as checkAndDeleteIdTokenModule from "../checkAndDeleteIdToken";
@@ -21,7 +18,7 @@ import {
 } from "shared/captcha";
 
 describe("Auth Providers", function () {
-  this.timeout(10000);
+  this.timeout(20000);
   let idPasswordProvider: CredentialsConfig<Record<string, never>>;
   let idTokenProvider: CredentialsConfig<Record<string, never>>;
   const cleanupAttemptKeys: string[] = [];
@@ -45,7 +42,6 @@ describe("Auth Providers", function () {
 
   afterEach(async () => {
     sinon.restore();
-    clearPasswordFailedAttemptsForTest();
     await db.LoginAttempt.destroy({
       where: {
         key: {
@@ -305,7 +301,7 @@ describe("Auth Providers", function () {
       try {
         for (let i = 0; i < 10; i++) {
           const captchaToken =
-            i >= 3
+            i >= 1
               ? await mintSolvedCaptchaToken("email", testEmail)
               : undefined;
           const failed = await idPasswordProvider.authorize!(
@@ -321,7 +317,7 @@ describe("Auth Providers", function () {
         }
 
         // 11th attempt with the correct password and valid CAPTCHA must still
-        // be rejected while the account lockout window is active.
+        // be rejected while the unified LoginAttempt lockout is active.
         const eleventhCaptcha = await mintSolvedCaptchaToken(
           "email",
           testEmail,
@@ -341,7 +337,7 @@ describe("Auth Providers", function () {
       }
     });
 
-    it("requires CAPTCHA after 3 failures and burns token once", async () => {
+    it("requires CAPTCHA after 1 failure and burns token once", async () => {
       const password = "mysecretpassword";
       const hashedPassword = await hash(password, 10);
       const testEmail = `${randomUUID()}@example.com`;
@@ -355,20 +351,18 @@ describe("Auth Providers", function () {
       });
 
       try {
-        // First 3 wrong attempts reach password check without CAPTCHA.
-        for (let i = 0; i < 3; i++) {
-          const res = await idPasswordProvider.authorize!(
-            {
-              idType: "email",
-              id: testEmail,
-              password: "wrongpassword",
-            },
-            {} as never,
-          );
-          expect(res).to.equal(null);
-        }
+        // 1st wrong attempt reaches password check without CAPTCHA.
+        const firstRes = await idPasswordProvider.authorize!(
+          {
+            idType: "email",
+            id: testEmail,
+            password: "wrongpassword",
+          },
+          {} as never,
+        );
+        expect(firstRes).to.equal(null);
 
-        // 4th attempt without CAPTCHA must throw even with the right password
+        // 2nd attempt without CAPTCHA must throw even with the right password.
         let missingErr: Error | undefined;
         try {
           await idPasswordProvider.authorize!(
@@ -384,7 +378,7 @@ describe("Auth Providers", function () {
         }
         expect(missingErr?.message).to.equal(captchaRequiredMessage);
 
-        // Wrong password with a valid CAPTCHA consumes that token permanently
+        // Wrong password with a valid CAPTCHA consumes that token permanently.
         const usedOnWrongAttempt = await mintSolvedCaptchaToken(
           "email",
           testEmail,
@@ -400,7 +394,7 @@ describe("Auth Providers", function () {
         );
         expect(wrongWithCaptcha).to.equal(null);
 
-        // Replaying the same CAPTCHA token must be rejected
+        // Replaying the same CAPTCHA token must be rejected.
         let replayErr: Error | undefined;
         try {
           await idPasswordProvider.authorize!(
@@ -430,7 +424,7 @@ describe("Auth Providers", function () {
         );
         expect(authorized?.id).to.equal(user.id);
 
-        // Next login for this account requires no CAPTCHA
+        // Next login for this account requires no CAPTCHA.
         const nextLogin = await idPasswordProvider.authorize!(
           {
             idType: "email",
@@ -457,28 +451,26 @@ describe("Auth Providers", function () {
         (p) => p.id === "id-password",
       ) as CredentialsConfig<Record<string, never>>;
 
-      for (let i = 0; i < 3; i++) {
-        const sprayedEmail = `sprayed-${i}-${randomUUID()}@example.com`;
-        cleanupAttemptKeys.push(`auth:id:email:${sprayedEmail}`);
-        const res = await reqAwarePasswordProvider.authorize!(
-          {
-            idType: "email",
-            id: sprayedEmail,
-            password: "wrongpassword",
-          },
-          {} as never,
-        );
-        expect(res).to.equal(null);
-      }
+      const firstSprayed = `sprayed-0-${randomUUID()}@example.com`;
+      cleanupAttemptKeys.push(`auth:id:email:${firstSprayed}`);
+      const res = await reqAwarePasswordProvider.authorize!(
+        {
+          idType: "email",
+          id: firstSprayed,
+          password: "wrongpassword",
+        },
+        {} as never,
+      );
+      expect(res).to.equal(null);
 
-      const fourthEmail = `sprayed-3-${randomUUID()}@example.com`;
-      cleanupAttemptKeys.push(`auth:id:email:${fourthEmail}`);
+      const secondSprayed = `sprayed-1-${randomUUID()}@example.com`;
+      cleanupAttemptKeys.push(`auth:id:email:${secondSprayed}`);
       let ipCaptchaErr: Error | undefined;
       try {
         await reqAwarePasswordProvider.authorize!(
           {
             idType: "email",
-            id: fourthEmail,
+            id: secondSprayed,
             password: "wrongpassword",
           },
           {} as never,
@@ -694,7 +686,7 @@ describe("Auth Providers", function () {
       }
     });
 
-    it("requires CAPTCHA after 3 failed OTP login attempts", async () => {
+    it("requires CAPTCHA after 1 failed OTP login attempt", async () => {
       const targetEmail = `otp-captcha-${randomUUID()}@example.com`;
       cleanupAttemptKeys.push(`auth:id:email:${targetEmail}`);
       await db.IdToken.create({
@@ -705,24 +697,22 @@ describe("Auth Providers", function () {
 
       let createdUserId: string | undefined;
       try {
-        for (let i = 0; i < 3; i++) {
-          let otpErr: Error | undefined;
-          try {
-            await idTokenProvider.authorize!(
-              {
-                idType: "email",
-                id: targetEmail,
-                token: "000000",
-              },
-              {} as never,
-            );
-          } catch (e) {
-            otpErr = e as Error;
-          }
-          expect(otpErr?.message).to.include("验证码错误");
+        let otpErr: Error | undefined;
+        try {
+          await idTokenProvider.authorize!(
+            {
+              idType: "email",
+              id: targetEmail,
+              token: "000000",
+            },
+            {} as never,
+          );
+        } catch (e) {
+          otpErr = e as Error;
         }
+        expect(otpErr?.message).to.include("验证码错误");
 
-        // 4th attempt without CAPTCHA must be blocked before OTP verification
+        // 2nd attempt without CAPTCHA must be blocked before OTP verification
         let captchaErr: Error | undefined;
         try {
           await idTokenProvider.authorize!(

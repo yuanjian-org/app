@@ -5,11 +5,13 @@ import { tokenMaxAgeInMins } from "../shared/token";
 import moment from "moment";
 import { IdType } from "../shared/IdType";
 import crypto from "crypto";
+import { clearTargetAuthFailures, recordAuthFailure } from "./captcha";
 
 export async function checkAndDeleteIdToken(
   idType: IdType,
   id: string,
   token: string,
+  options?: { ip?: string },
 ) {
   // Defensively validate runtime types before querying Sequelize so non-string
   // values (e.g., arrays compiled to `IN (...)`) cannot match unintended rows.
@@ -20,14 +22,17 @@ export async function checkAndDeleteIdToken(
     typeof token !== "string" ||
     token.length === 0
   ) {
+    if (typeof options?.ip === "string" && options.ip.trim().length > 0) {
+      await recordAuthFailure({ ip: options.ip });
+    }
     const idText = idType === "phone" ? "手机" : "邮箱";
     throw generalBadRequestError(`${idText}验证码错误。`);
   }
 
   // Run token verification and state updates in a dedicated transaction that
   // returns the validation error instead of throwing inside the transaction
-  // callback. This ensures `failedAttempts` increments and expired token
-  // deletions are committed rather than rolled back when validation fails.
+  // callback. This ensures `failedAttempts`, `LoginAttempt` counts, and
+  // expired token deletions commit rather than roll back on failure.
   const error = await sequelize.transaction(async (transaction) => {
     const idField = idType === "phone" ? "phone" : "email";
     const dbToken = await db.IdToken.findOne({
@@ -39,11 +44,13 @@ export async function checkAndDeleteIdToken(
 
     const idText = idType === "phone" ? "手机" : "邮箱";
     if (!dbToken) {
+      await recordAuthFailure({ ip: options?.ip, idType, id, transaction });
       return generalBadRequestError(`${idText}验证码错误。`);
     }
 
     if (moment().diff(dbToken.createdAt, "minutes") > tokenMaxAgeInMins) {
       await dbToken.destroy({ transaction });
+      await recordAuthFailure({ ip: options?.ip, idType, id, transaction });
       return generalBadRequestError(`${idText}验证码已过期，请重新验证。`);
     }
 
@@ -51,6 +58,7 @@ export async function checkAndDeleteIdToken(
     // row in the database (rather than deleting it on the 5th failure) ensures
     // `sendImpl`'s rate limit is not reset by brute-force guesses.
     if (dbToken.failedAttempts >= 5) {
+      await recordAuthFailure({ ip: options?.ip, idType, id, transaction });
       return generalBadRequestError(
         `${idText}验证码错误次数过多。请重新获取验证码。`,
       );
@@ -68,6 +76,7 @@ export async function checkAndDeleteIdToken(
       // failures without deleting the row so send rate limiting stays enforced.
       const failedAttempts = dbToken.failedAttempts + 1;
       await dbToken.update({ failedAttempts }, { transaction });
+      await recordAuthFailure({ ip: options?.ip, idType, id, transaction });
       if (failedAttempts >= 5) {
         return generalBadRequestError(
           `${idText}验证码错误次数过多。请重新获取验证码。`,
@@ -77,6 +86,7 @@ export async function checkAndDeleteIdToken(
     }
 
     await dbToken.destroy({ transaction });
+    await clearTargetAuthFailures(idType, id, transaction);
     return null;
   });
 
