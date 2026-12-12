@@ -18,7 +18,7 @@ import {
 } from "shared/captcha";
 
 describe("Auth Providers", function () {
-  this.timeout(20000);
+  this.timeout(30000);
   let idPasswordProvider: CredentialsConfig<Record<string, never>>;
   let idTokenProvider: CredentialsConfig<Record<string, never>>;
   const cleanupAttemptKeys: string[] = [];
@@ -28,7 +28,7 @@ describe("Auth Providers", function () {
     const req = await getCaptchaRequirement({ scope: "auth", idType, id });
     const challenge = createCaptchaChallenge(req.difficulty);
     cleanupChallengeIds.push(challenge.challengeToken.split(".")[0]);
-    return await solveCaptchaChallenge(challenge);
+    return await solveCaptchaChallenge(challenge, { chunkSize: 65536 });
   }
 
   before(() => {

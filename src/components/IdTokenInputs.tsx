@@ -44,21 +44,43 @@ export default function IdTokenInputs({
   const isValidState = (val: string, tok: string) =>
     isValidId(val) && tok.length === tokenLength;
 
+  const hasCompleteToken = token.length === tokenLength;
+
   const captcha = useAdaptiveCaptcha({
     scope: "otp-send",
     idType,
     id,
     isIdValid: isValidId(id),
-    enabled: countdown === 0,
+    enabled: countdown === 0 && !hasCompleteToken,
   });
 
-  const showSendCaptcha = countdown === 0 && captcha.required;
+  // Hide the otp-send CAPTCHA while a complete 6-digit OTP is entered so it
+  // never renders simultaneously alongside a parent form's auth CAPTCHA.
+  const showSendCaptcha =
+    countdown === 0 && !hasCompleteToken && captcha.required;
   const canSendToken =
     isValidId(id) &&
     countdown === 0 &&
     (!showSendCaptcha || Boolean(captcha.captchaToken));
 
+  const clearEnteredToken = () => {
+    setToken("");
+    onStateChange({
+      id,
+      token: "",
+      isValid: false,
+    });
+  };
+
   const sendToken = async () => {
+    // If a complete 6-digit OTP was already typed and the user clicks resend
+    // when otp-send CAPTCHA is required, clear the stale OTP so the single
+    // otp-send CAPTCHA widget is revealed in place of the parent auth CAPTCHA.
+    if (hasCompleteToken && captcha.required && !captcha.captchaToken) {
+      clearEnteredToken();
+      return;
+    }
+
     setLoading(true);
     try {
       await trpc.idTokens.send.mutate({
@@ -84,6 +106,9 @@ export default function IdTokenInputs({
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : undefined;
       if (isCaptchaErrorMessage(errMsg)) {
+        if (hasCompleteToken) {
+          clearEnteredToken();
+        }
         await captcha.forceRequire();
       } else {
         await captcha.refreshStatus();

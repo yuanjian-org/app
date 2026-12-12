@@ -284,18 +284,21 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
     idType === "email" ? isValidEmail(val) : isValidPhone(val);
 
   const activeId = reset ? (resetState?.id ?? "") : id;
+  const isAuthCaptchaEligible = !reset || Boolean(resetState?.isValid);
   const captcha = useAdaptiveCaptcha({
     scope: "auth",
     idType,
     id: activeId,
     isIdValid: isIdFormatValid(activeId),
+    enabled: isAuthCaptchaEligible,
   });
 
+  const showAuthCaptcha = isAuthCaptchaEligible && captcha.required;
   const isValidCredentials =
     isValidPassword(password) &&
     (reset ? !!resetState?.isValid : isIdFormatValid(id));
   const isValidInput =
-    isValidCredentials && (!captcha.required || Boolean(captcha.captchaToken));
+    isValidCredentials && (!showAuthCaptcha || Boolean(captcha.captchaToken));
 
   const submit = async () => {
     setIsLoading(true);
@@ -329,7 +332,6 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
       } else {
         await captcha.refreshStatus();
       }
-      throw err;
     }
   };
 
@@ -402,13 +404,15 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
         submit={submit}
       />
 
-      <LoginCaptcha
-        required={captcha.required}
-        challenge={captcha.challenge}
-        resetKey={captcha.resetKey}
-        onVerified={captcha.setCaptchaToken}
-        requestFreshChallenge={captcha.requestFreshChallenge}
-      />
+      {showAuthCaptcha && (
+        <LoginCaptcha
+          required={captcha.required}
+          challenge={captcha.challenge}
+          resetKey={captcha.resetKey}
+          onVerified={captcha.setCaptchaToken}
+          requestFreshChallenge={captcha.requestFreshChallenge}
+        />
+      )}
 
       <HStack w="full" spacing={4}>
         <Link
@@ -531,16 +535,18 @@ function IdTokenPanel({ idType }: { idType: IdType }) {
   const isCurrentIdValid =
     idType === "phone" ? isValidPhone(currentId) : isValidEmail(currentId);
 
+  const isTokenComplete = Boolean(state?.isValid);
   const captcha = useAdaptiveCaptcha({
     scope: "auth",
     idType,
     id: currentId,
     isIdValid: isCurrentIdValid,
+    enabled: isTokenComplete,
   });
 
+  const showAuthCaptcha = isTokenComplete && captcha.required;
   const canSubmit =
-    Boolean(state?.isValid) &&
-    (!captcha.required || Boolean(captcha.captchaToken));
+    isTokenComplete && (!showAuthCaptcha || Boolean(captcha.captchaToken));
 
   const submit = async () => {
     invariant(state?.isValid, "state is invalid");
@@ -585,13 +591,15 @@ function IdTokenPanel({ idType }: { idType: IdType }) {
     <>
       <VStack spacing={sectionSpacing} my={sectionSpacing}>
         <IdTokenInputs idType={idType} onStateChange={setState} />
-        <LoginCaptcha
-          required={captcha.required}
-          challenge={captcha.challenge}
-          resetKey={captcha.resetKey}
-          onVerified={captcha.setCaptchaToken}
-          requestFreshChallenge={captcha.requestFreshChallenge}
-        />
+        {showAuthCaptcha && (
+          <LoginCaptcha
+            required={captcha.required}
+            challenge={captcha.challenge}
+            resetKey={captcha.resetKey}
+            onVerified={captcha.setCaptchaToken}
+            requestFreshChallenge={captcha.requestFreshChallenge}
+          />
+        )}
         <Button
           variant="brand"
           width="full"

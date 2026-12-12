@@ -16,12 +16,17 @@ import {
 } from "shared/captcha";
 import T from "./T";
 
+export type OnCaptchaVerified = (
+  captchaToken: string | undefined,
+  solvedChallenge?: CaptchaChallenge,
+) => void;
+
 export type AdaptiveCaptchaController = {
   required: boolean;
   challenge: CaptchaChallenge | null;
   captchaToken: string | undefined;
   resetKey: number;
-  setCaptchaToken: (token: string | undefined) => void;
+  setCaptchaToken: OnCaptchaVerified;
   requestFreshChallenge: () => Promise<CaptchaChallenge>;
   refreshStatus: () => Promise<void>;
   forceRequire: () => Promise<void>;
@@ -34,6 +39,12 @@ const defaultQueryStatus: typeof trpc.captcha.getStatus.query = (input) =>
 const defaultCreateChallenge: typeof trpc.captcha.createChallenge.mutate = (
   input,
 ) => trpc.captcha.createChallenge.mutate(input);
+
+type SolvedTokenMeta = {
+  token: string;
+  difficulty: number;
+  expiresAt: number;
+};
 
 export function useAdaptiveCaptcha({
   scope,
@@ -54,23 +65,50 @@ export function useAdaptiveCaptcha({
 }): AdaptiveCaptchaController {
   const [required, setRequired] = useState(false);
   const [challenge, setChallenge] = useState<CaptchaChallenge | null>(null);
-  const [captchaToken, setCaptchaToken] = useState<string | undefined>();
+  const [captchaToken, setCaptchaTokenState] = useState<string | undefined>();
   const [resetKey, setResetKey] = useState(0);
 
-  const challengeRef = useRef<CaptchaChallenge | null>(null);
-  const latestQueryId = useRef(0);
   const targetId = isIdValid ? id.trim() : null;
+  const contextKey = `${scope}:${idType}:${targetId ?? ""}`;
+
+  const contextKeyRef = useRef(contextKey);
+  contextKeyRef.current = contextKey;
+
+  const challengeRef = useRef<CaptchaChallenge | null>(null);
+  const solvedMetaRef = useRef<SolvedTokenMeta | null>(null);
+  const latestQueryId = useRef(0);
 
   const updateChallenge = useCallback((next: CaptchaChallenge | null) => {
     challengeRef.current = next;
     setChallenge(next);
   }, []);
 
+  const setCaptchaToken: OnCaptchaVerified = useCallback(
+    (nextToken, solvedChallenge) => {
+      setCaptchaTokenState(nextToken);
+      if (!nextToken) {
+        solvedMetaRef.current = null;
+        return;
+      }
+      const active = solvedChallenge ?? challengeRef.current;
+      if (solvedChallenge) {
+        updateChallenge(solvedChallenge);
+      }
+      solvedMetaRef.current = {
+        token: nextToken,
+        difficulty: active?.difficulty ?? 0,
+        expiresAt: active?.expiresAt ?? 0,
+      };
+    },
+    [updateChallenge],
+  );
+
   const fetchStatus = useCallback(
     async (forceResetToken: boolean) => {
       const reqId = ++latestQueryId.current;
       if (forceResetToken) {
-        setCaptchaToken(undefined);
+        solvedMetaRef.current = null;
+        setCaptchaTokenState(undefined);
       }
       try {
         const status = await queryStatus({
@@ -84,7 +122,29 @@ export function useAdaptiveCaptcha({
         setRequired(status.required);
         if (!status.required) {
           updateChallenge(null);
-          setCaptchaToken(undefined);
+          solvedMetaRef.current = null;
+          setCaptchaTokenState(undefined);
+          return;
+        }
+
+        const now = Date.now();
+        const requiredDifficulty = status.challenge?.difficulty ?? 0;
+        const solved = solvedMetaRef.current;
+        const hasValidSolvedToken =
+          !forceResetToken &&
+          solved !== null &&
+          now < solved.expiresAt - 5000 &&
+          solved.difficulty >= requiredDifficulty;
+
+        if (hasValidSolvedToken) {
+          return;
+        }
+
+        if (solved !== null) {
+          solvedMetaRef.current = null;
+          setCaptchaTokenState(undefined);
+          updateChallenge(status.challenge);
+          setResetKey((k) => k + 1);
           return;
         }
 
@@ -92,14 +152,15 @@ export function useAdaptiveCaptcha({
         const shouldReplaceChallenge =
           forceResetToken ||
           !prev ||
-          Date.now() >= prev.expiresAt - 5000 ||
-          (status.challenge !== null &&
-            status.challenge.difficulty > prev.difficulty);
+          now >= prev.expiresAt - 5000 ||
+          requiredDifficulty > prev.difficulty;
 
         if (shouldReplaceChallenge) {
           updateChallenge(status.challenge);
-          if (forceResetToken || prev !== null) {
-            setCaptchaToken(undefined);
+          if (
+            forceResetToken ||
+            (prev !== null && requiredDifficulty > prev.difficulty)
+          ) {
             setResetKey((k) => k + 1);
           }
         }
@@ -123,14 +184,16 @@ export function useAdaptiveCaptcha({
 
   const requestFreshChallenge =
     useCallback(async (): Promise<CaptchaChallenge> => {
-      const reqId = ++latestQueryId.current;
-      setCaptchaToken(undefined);
+      const startedContextKey = contextKeyRef.current;
+      latestQueryId.current += 1;
+      solvedMetaRef.current = null;
+      setCaptchaTokenState(undefined);
       const next = await createChallenge({
         scope,
         idType,
         id: targetId,
       });
-      if (reqId === latestQueryId.current) {
+      if (contextKeyRef.current === startedContextKey) {
         updateChallenge(next);
       }
       return next;
@@ -143,7 +206,8 @@ export function useAdaptiveCaptcha({
   const forceRequire = useCallback(async () => {
     const reqId = ++latestQueryId.current;
     setRequired(true);
-    setCaptchaToken(undefined);
+    solvedMetaRef.current = null;
+    setCaptchaTokenState(undefined);
     try {
       const next = await createChallenge({
         scope,
@@ -167,7 +231,8 @@ export function useAdaptiveCaptcha({
     latestQueryId.current += 1;
     setRequired(false);
     updateChallenge(null);
-    setCaptchaToken(undefined);
+    solvedMetaRef.current = null;
+    setCaptchaTokenState(undefined);
   }, [updateChallenge]);
 
   return {
@@ -187,7 +252,7 @@ export type LoginCaptchaProps = {
   required: boolean;
   challenge: CaptchaChallenge | null;
   resetKey?: number;
-  onVerified: (captchaToken: string | undefined) => void;
+  onVerified: OnCaptchaVerified;
   requestFreshChallenge: () => Promise<CaptchaChallenge>;
   solveFn?: typeof solveCaptchaChallenge;
 };
@@ -213,6 +278,7 @@ export default function LoginCaptcha({
 }: LoginCaptchaProps) {
   const { t } = useTranslation("common");
   const [status, setStatus] = useState<WidgetStatus>("idle");
+  const [solvedExpiresAt, setSolvedExpiresAt] = useState<number | null>(null);
   const [honeypot, setHoneypot] = useState("");
   const [dragOffsetPx, setDragOffsetPx] = useState(0);
 
@@ -238,6 +304,7 @@ export default function LoginCaptcha({
       abortSolveRef.current = true;
       activeRunIdRef.current += 1;
       setStatus("idle");
+      setSolvedExpiresAt(null);
       setDragOffsetPx(0);
     }
   }, [resetKey, required]);
@@ -261,6 +328,7 @@ export default function LoginCaptcha({
       const runId = ++activeRunIdRef.current;
       abortSolveRef.current = false;
       setStatus("solving");
+      setSolvedExpiresAt(null);
       onVerified(undefined);
 
       try {
@@ -284,13 +352,15 @@ export default function LoginCaptcha({
           return;
         }
 
+        setSolvedExpiresAt(activeChallenge.expiresAt);
         setStatus("verified");
         setDragOffsetPx(0);
-        onVerified(solution);
+        onVerified(solution, activeChallenge);
       } catch {
         if (runId !== activeRunIdRef.current) {
           return;
         }
+        setSolvedExpiresAt(null);
         setStatus("error");
         setDragOffsetPx(0);
         onVerified(undefined);
@@ -299,18 +369,20 @@ export default function LoginCaptcha({
     [challenge, honeypot, onVerified, requestFreshChallenge, solveFn, status],
   );
 
-  // Automatically expire solved token in the UI before its server TTL elapses.
+  // Automatically expire solved token in the UI before its server TTL elapses,
+  // driven by the solved challenge's own expiresAt rather than prop updates.
   useEffect(() => {
-    if (status !== "verified" || !challenge) {
+    if (status !== "verified" || solvedExpiresAt === null) {
       return;
     }
-    const remainingMs = Math.max(0, challenge.expiresAt - Date.now() - 2000);
+    const remainingMs = Math.max(0, solvedExpiresAt - Date.now() - 2000);
     const timer = setTimeout(() => {
       setStatus("idle");
+      setSolvedExpiresAt(null);
       onVerified(undefined);
     }, remainingMs);
     return () => clearTimeout(timer);
-  }, [status, challenge, onVerified]);
+  }, [status, solvedExpiresAt, onVerified]);
 
   if (!required) {
     return null;

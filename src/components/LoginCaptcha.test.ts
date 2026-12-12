@@ -250,6 +250,78 @@ describe("LoginCaptcha component", () => {
     ).to.equal(true);
   });
 
+  it("keeps solved token across expired prop and status polls", async () => {
+    const expiredChallenge: CaptchaChallenge = {
+      ...sampleChallenge,
+      challengeToken: "expired.sig",
+      expiresAt: Date.now() - 1000,
+    };
+    const freshChallenge: CaptchaChallenge = {
+      ...sampleChallenge,
+      challengeToken: "fresh.sig",
+      difficulty: 6,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    };
+
+    const queryStatus = () =>
+      Promise.resolve({ required: true, challenge: freshChallenge });
+    const createChallenge = () => Promise.resolve(freshChallenge);
+
+    function RaceHarness() {
+      const [pollTick, setPollTick] = React.useState(0);
+      const captcha = mod.useAdaptiveCaptcha({
+        scope: "auth",
+        idType: "email",
+        id: pollTick > 0 ? "same@example.com" : "",
+        isIdValid: pollTick > 0,
+        queryStatus,
+        createChallenge,
+      });
+      return React.createElement(
+        chakra.ChakraProvider,
+        null,
+        React.createElement(
+          "button",
+          {
+            type: "button",
+            "aria-label": "trigger-poll",
+            onClick: () => setPollTick((n) => n + 1),
+          },
+          "poll",
+        ),
+        React.createElement(
+          "div",
+          { "data-testid": "race-token" },
+          captcha.captchaToken ?? "none",
+        ),
+        React.createElement(mod.default, {
+          required: true,
+          challenge: captcha.challenge ?? expiredChallenge,
+          resetKey: captcha.resetKey,
+          onVerified: captcha.setCaptchaToken,
+          requestFreshChallenge: captcha.requestFreshChallenge,
+        }),
+      );
+    }
+
+    const { findByTestId, getByLabelText, getByTestId } = rtl.render(
+      React.createElement(RaceHarness),
+    );
+
+    // Click immediately while challenge prop is still `expiredChallenge`:
+    // requestFreshChallenge fetches `freshChallenge`, and solvedExpiresAt must
+    // use `freshChallenge.expiresAt` rather than expiring immediately.
+    rtl.fireEvent.click(getByTestId("login-captcha-trigger"));
+    await findByTestId("login-captcha-verified");
+    const solvedTok = getByTestId("race-token").textContent;
+    expect(solvedTok?.startsWith("fresh.sig.")).to.equal(true);
+
+    // Passive same-difficulty getStatus poll must preserve the solved token.
+    rtl.fireEvent.click(getByLabelText("trigger-poll"));
+    await new Promise((r) => setTimeout(r, 260));
+    expect(getByTestId("race-token").textContent).to.equal(solvedTok);
+  });
+
   it("blocks verification when the honeypot field is filled", async () => {
     const tokens: Array<string | undefined> = [];
 
