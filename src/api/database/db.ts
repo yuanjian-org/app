@@ -39,6 +39,8 @@ import OrgMentor from "./models/OrgMentor";
 import OrgOwner from "./models/OrgOwner";
 import Project from "./models/Project";
 import ProjectApplication from "./models/ProjectApplication";
+import LoginAttempt from "./models/LoginAttempt";
+import UsedCaptchaChallenge from "./models/UsedCaptchaChallenge";
 
 const db = {
   Org,
@@ -78,6 +80,8 @@ const db = {
   DeletedSummary,
   PearlStudent,
   IdToken,
+  LoginAttempt,
+  UsedCaptchaChallenge,
 };
 
 export default db;

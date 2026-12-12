@@ -34,4 +34,22 @@ export async function purgeOldData(transaction?: Transaction) {
     },
     transaction,
   });
+
+  await db.UsedCaptchaChallenge.destroy({
+    where: {
+      expiresAt: {
+        [Op.lt]: new Date(now),
+      },
+    },
+    transaction,
+  });
+
+  await db.LoginAttempt.destroy({
+    where: {
+      updatedAt: {
+        [Op.lt]: new Date(now - 7 * 86400000), // 7 days
+      },
+    },
+    transaction,
+  });
 }

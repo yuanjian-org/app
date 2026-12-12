@@ -1,0 +1,354 @@
+import crypto from "crypto";
+import { Op, Transaction, UniqueConstraintError } from "sequelize";
+import db from "./database/db";
+import sequelize from "./database/sequelize";
+import { generalBadRequestError, internalServerError } from "./errors";
+import { IdType } from "shared/IdType";
+import {
+  CaptchaChallenge,
+  CaptchaScope,
+  captchaInvalidMessage,
+  captchaRequiredMessage,
+  countLeadingZeroBits,
+} from "shared/captcha";
+
+export const authCaptchaThreshold = 3;
+export const otpSendCaptchaThreshold = 2;
+export const captchaEscalationThreshold = 8;
+export const captchaWindowMs = 15 * 60 * 1000;
+export const captchaChallengeTtlMs = 5 * 60 * 1000;
+export const baseCaptchaDifficulty = 15;
+export const escalatedCaptchaDifficulty = 17;
+
+export type CaptchaCheckContext = {
+  scope: CaptchaScope;
+  ip?: string;
+  idType?: IdType;
+  id?: string;
+  transaction?: Transaction;
+  nowMs?: number;
+};
+
+function getCaptchaSecret(): string {
+  const secret = process.env.NEXTAUTH_SECRET;
+  if (!secret) {
+    throw internalServerError("NEXTAUTH_SECRET 未配置。");
+  }
+  return `yuanjian-login-captcha-v1:${secret}`;
+}
+
+function normalizeIp(ip: string | undefined): string | undefined {
+  const trimmed = ip?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : undefined;
+}
+
+function normalizeTargetId(idType: IdType, id: string): string | undefined {
+  const trimmed = id.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  return idType === "email" ? trimmed.toLowerCase() : trimmed;
+}
+
+function buildAuthKeys(params: {
+  ip?: string;
+  idType?: IdType;
+  id?: string;
+}): string[] {
+  const keys: string[] = [];
+  const cleanIp = normalizeIp(params.ip);
+  if (cleanIp) {
+    keys.push(`auth:ip:${cleanIp}`);
+  }
+  if (params.idType && params.id) {
+    const cleanId = normalizeTargetId(params.idType, params.id);
+    if (cleanId) {
+      keys.push(`auth:id:${params.idType}:${cleanId}`);
+    }
+  }
+  return keys;
+}
+
+function buildOtpSendKeys(params: {
+  ip?: string;
+  idType?: IdType;
+  id?: string;
+}): string[] {
+  const keys: string[] = [];
+  const cleanIp = normalizeIp(params.ip);
+  if (cleanIp) {
+    keys.push(`otp-send:ip:${cleanIp}`);
+  }
+  if (params.idType && params.id) {
+    const cleanId = normalizeTargetId(params.idType, params.id);
+    if (cleanId) {
+      keys.push(`otp-send:id:${params.idType}:${cleanId}`);
+    }
+  }
+  return keys;
+}
+
+async function incrementAttemptKeys(
+  keys: string[],
+  options?: { transaction?: Transaction; nowMs?: number },
+): Promise<void> {
+  if (keys.length === 0) {
+    return;
+  }
+  const nowMs = options?.nowMs ?? Date.now();
+  const now = new Date(nowMs);
+  const windowCutoff = new Date(nowMs - captchaWindowMs);
+
+  for (const key of keys) {
+    await sequelize.query(
+      `
+      INSERT INTO "LoginAttempts" (
+        "key", "count", "windowStartedAt", "createdAt", "updatedAt"
+      )
+      VALUES (:key, 1, :now, :now, :now)
+      ON CONFLICT ("key") DO UPDATE
+      SET
+        "count" = CASE
+          WHEN "LoginAttempts"."windowStartedAt" <= :windowCutoff THEN 1
+          ELSE "LoginAttempts"."count" + 1
+        END,
+        "windowStartedAt" = CASE
+          WHEN "LoginAttempts"."windowStartedAt" <= :windowCutoff THEN :now
+          ELSE "LoginAttempts"."windowStartedAt"
+        END,
+        "updatedAt" = :now;
+      `,
+      {
+        replacements: { key, now, windowCutoff },
+        transaction: options?.transaction,
+      },
+    );
+  }
+}
+
+export async function recordAuthFailure(params: {
+  ip?: string;
+  idType?: IdType;
+  id?: string;
+  transaction?: Transaction;
+  nowMs?: number;
+}): Promise<void> {
+  const keys = buildAuthKeys(params);
+  await incrementAttemptKeys(keys, {
+    transaction: params.transaction,
+    nowMs: params.nowMs,
+  });
+}
+
+export async function recordOtpSendAttempt(params: {
+  ip?: string;
+  idType: IdType;
+  id: string;
+  transaction?: Transaction;
+  nowMs?: number;
+}): Promise<void> {
+  const keys = buildOtpSendKeys(params);
+  await incrementAttemptKeys(keys, {
+    transaction: params.transaction,
+    nowMs: params.nowMs,
+  });
+}
+
+/**
+ * Clears target-account failure tracking after successful authentication.
+ * Client IP counts are intentionally not cleared so an attacker cannot reset
+ * IP-level credential-stuffing protection by logging into their own account.
+ */
+export async function clearTargetAuthFailures(
+  idType: IdType,
+  id: string,
+  transaction?: Transaction,
+): Promise<void> {
+  const cleanId = normalizeTargetId(idType, id);
+  if (!cleanId) {
+    return;
+  }
+  await db.LoginAttempt.destroy({
+    where: { key: `auth:id:${idType}:${cleanId}` },
+    transaction,
+  });
+}
+
+export async function getCaptchaRequirement(
+  ctx: CaptchaCheckContext,
+): Promise<{ required: boolean; difficulty: number }> {
+  const nowMs = ctx.nowMs ?? Date.now();
+  const windowStartCutoff = new Date(nowMs - captchaWindowMs);
+
+  const authKeys = buildAuthKeys(ctx);
+  const otpKeys = ctx.scope === "otp-send" ? buildOtpSendKeys(ctx) : [];
+  const allKeys = [...authKeys, ...otpKeys];
+
+  if (allKeys.length === 0) {
+    return { required: false, difficulty: baseCaptchaDifficulty };
+  }
+
+  const rows = await db.LoginAttempt.findAll({
+    where: {
+      key: { [Op.in]: allKeys },
+      windowStartedAt: { [Op.gt]: windowStartCutoff },
+    },
+    attributes: ["key", "count"],
+    transaction: ctx.transaction,
+  });
+
+  let maxAuthCount = 0;
+  let maxOtpCount = 0;
+  for (const row of rows) {
+    if (row.key.startsWith("otp-send:")) {
+      maxOtpCount = Math.max(maxOtpCount, row.count);
+    } else {
+      maxAuthCount = Math.max(maxAuthCount, row.count);
+    }
+  }
+
+  const required =
+    ctx.scope === "otp-send"
+      ? maxOtpCount >= otpSendCaptchaThreshold ||
+        maxAuthCount >= authCaptchaThreshold
+      : maxAuthCount >= authCaptchaThreshold;
+
+  const peakCount = Math.max(maxAuthCount, maxOtpCount);
+  const difficulty =
+    peakCount >= captchaEscalationThreshold
+      ? escalatedCaptchaDifficulty
+      : baseCaptchaDifficulty;
+
+  return { required, difficulty };
+}
+
+function signChallengePayload(payload: string): string {
+  return crypto
+    .createHmac("sha256", getCaptchaSecret())
+    .update(payload)
+    .digest("base64url");
+}
+
+export function createCaptchaChallenge(
+  difficulty: number = baseCaptchaDifficulty,
+  nowMs: number = Date.now(),
+): CaptchaChallenge {
+  const challengeId = crypto.randomUUID();
+  const salt = crypto.randomBytes(16).toString("hex");
+  const issuedAt = Math.floor(nowMs);
+  const expiresAt = issuedAt + captchaChallengeTtlMs;
+  const payload = [challengeId, salt, difficulty, issuedAt, expiresAt].join(
+    ".",
+  );
+  const signature = signChallengePayload(payload);
+
+  return {
+    challengeToken: `${payload}.${signature}`,
+    salt,
+    difficulty,
+    expiresAt,
+  };
+}
+
+export async function verifyAndConsumeCaptchaToken(
+  captchaToken: unknown,
+  options?: { minDifficulty?: number; nowMs?: number },
+): Promise<void> {
+  if (typeof captchaToken !== "string" || captchaToken.trim().length === 0) {
+    throw generalBadRequestError(captchaRequiredMessage);
+  }
+  if (captchaToken.length > 512) {
+    throw generalBadRequestError(captchaInvalidMessage);
+  }
+
+  const parts = captchaToken.split(".");
+  if (parts.length !== 7) {
+    throw generalBadRequestError(captchaInvalidMessage);
+  }
+
+  const [
+    challengeId,
+    salt,
+    difficultyStr,
+    issuedAtStr,
+    expiresAtStr,
+    signature,
+    nonce,
+  ] = parts;
+
+  if (
+    !/^[0-9a-f-]{36}$/i.test(challengeId) ||
+    !/^[0-9a-f]{32}$/.test(salt) ||
+    !/^\d{1,2}$/.test(difficultyStr) ||
+    !/^\d{1,15}$/.test(issuedAtStr) ||
+    !/^\d{1,15}$/.test(expiresAtStr) ||
+    !/^[A-Za-z0-9_-]{43}$/.test(signature) ||
+    !/^\d{1,20}$/.test(nonce)
+  ) {
+    throw generalBadRequestError(captchaInvalidMessage);
+  }
+
+  const difficulty = Number(difficultyStr);
+  const minDifficulty = options?.minDifficulty ?? baseCaptchaDifficulty;
+  if (difficulty < minDifficulty || difficulty > 24) {
+    throw generalBadRequestError(captchaInvalidMessage);
+  }
+
+  const payload = [
+    challengeId,
+    salt,
+    difficultyStr,
+    issuedAtStr,
+    expiresAtStr,
+  ].join(".");
+  const expectedSignature = signChallengePayload(payload);
+  const sigBuf = Buffer.from(signature);
+  const expectedBuf = Buffer.from(expectedSignature);
+  if (
+    sigBuf.length !== expectedBuf.length ||
+    !crypto.timingSafeEqual(sigBuf, expectedBuf)
+  ) {
+    throw generalBadRequestError(captchaInvalidMessage);
+  }
+
+  const nowMs = options?.nowMs ?? Date.now();
+  const issuedAt = Number(issuedAtStr);
+  const expiresAt = Number(expiresAtStr);
+  if (nowMs > expiresAt || issuedAt > nowMs + 5000) {
+    throw generalBadRequestError(captchaInvalidMessage);
+  }
+
+  const digest = crypto
+    .createHash("sha256")
+    .update(`${salt}:${nonce}`)
+    .digest();
+  if (countLeadingZeroBits(digest) < difficulty) {
+    throw generalBadRequestError(captchaInvalidMessage);
+  }
+
+  try {
+    await db.UsedCaptchaChallenge.create({
+      challengeId,
+      expiresAt: new Date(expiresAt),
+    });
+  } catch (err) {
+    if (err instanceof UniqueConstraintError) {
+      throw generalBadRequestError(captchaInvalidMessage);
+    }
+    throw err;
+  }
+}
+
+export async function enforceCaptchaIfRequired(
+  ctx: CaptchaCheckContext,
+  captchaToken: unknown,
+): Promise<void> {
+  const requirement = await getCaptchaRequirement(ctx);
+  if (!requirement.required) {
+    return;
+  }
+  await verifyAndConsumeCaptchaToken(captchaToken, {
+    minDifficulty: requirement.difficulty,
+    nowMs: ctx.nowMs,
+  });
+}

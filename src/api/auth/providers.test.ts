@@ -2,29 +2,67 @@ import { expect } from "chai";
 import sinon from "sinon";
 import { hash } from "bcryptjs";
 import { randomUUID } from "crypto";
-import providers from "./providers";
+import { Op } from "sequelize";
+import providers, {
+  clearPasswordFailedAttemptsForTest,
+  getProviders,
+} from "./providers";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
 import * as checkAndDeleteIdTokenModule from "../checkAndDeleteIdToken";
 import * as isDevModule from "shared/isDev";
 import * as whiteLabelModule from "shared/WhiteLabel";
 import { CredentialsConfig } from "next-auth/providers/credentials";
+import { createCaptchaChallenge, getCaptchaRequirement } from "../captcha";
+import {
+  captchaInvalidMessage,
+  captchaRequiredMessage,
+  solveCaptchaChallenge,
+} from "shared/captcha";
 
-describe("Auth Providers", () => {
-  let idPasswordProvider: CredentialsConfig<any>;
-  let idTokenProvider: CredentialsConfig<any>;
+describe("Auth Providers", function () {
+  this.timeout(10000);
+  let idPasswordProvider: CredentialsConfig<Record<string, never>>;
+  let idTokenProvider: CredentialsConfig<Record<string, never>>;
+  const cleanupAttemptKeys: string[] = [];
+  const cleanupChallengeIds: string[] = [];
+
+  async function mintSolvedCaptchaToken(idType: "email" | "phone", id: string) {
+    const req = await getCaptchaRequirement({ scope: "auth", idType, id });
+    const challenge = createCaptchaChallenge(req.difficulty);
+    cleanupChallengeIds.push(challenge.challengeToken.split(".")[0]);
+    return await solveCaptchaChallenge(challenge);
+  }
 
   before(() => {
     idPasswordProvider = providers.find(
       (p) => p.id === "id-password",
-    ) as CredentialsConfig<any>;
+    ) as CredentialsConfig<Record<string, never>>;
     idTokenProvider = providers.find(
       (p) => p.id === "id-token",
-    ) as CredentialsConfig<any>;
+    ) as CredentialsConfig<Record<string, never>>;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     sinon.restore();
+    clearPasswordFailedAttemptsForTest();
+    await db.LoginAttempt.destroy({
+      where: {
+        key: {
+          [Op.in]: [
+            "auth:id:email:non-existent@example.com",
+            ...cleanupAttemptKeys,
+          ],
+        },
+      },
+    });
+    cleanupAttemptKeys.length = 0;
+    if (cleanupChallengeIds.length > 0) {
+      await db.UsedCaptchaChallenge.destroy({
+        where: { challengeId: { [Op.in]: cleanupChallengeIds } },
+      });
+      cleanupChallengeIds.length = 0;
+    }
   });
 
   describe("id-password provider", () => {
@@ -251,10 +289,11 @@ describe("Auth Providers", () => {
       }
     });
 
-    it("should lock out password login after 10 failed attempts", async () => {
+    it("locks out password login after 10 failures with CAPTCHAs", async () => {
       const password = "mysecretpassword";
       const hashedPassword = await hash(password, 10);
       const testEmail = `${randomUUID()}@example.com`;
+      cleanupAttemptKeys.push(`auth:id:email:${testEmail}`);
 
       const user = await db.User.create({
         email: testEmail,
@@ -265,23 +304,34 @@ describe("Auth Providers", () => {
 
       try {
         for (let i = 0; i < 10; i++) {
+          const captchaToken =
+            i >= 3
+              ? await mintSolvedCaptchaToken("email", testEmail)
+              : undefined;
           const failed = await idPasswordProvider.authorize!(
             {
               idType: "email",
               id: testEmail,
               password: "wrongpassword",
+              ...(captchaToken ? { captchaToken } : {}),
             },
             {} as never,
           );
           expect(failed).to.equal(null);
         }
 
-        // 11th attempt with the correct password must be rejected while locked
+        // 11th attempt with the correct password and valid CAPTCHA must still
+        // be rejected while the account lockout window is active.
+        const eleventhCaptcha = await mintSolvedCaptchaToken(
+          "email",
+          testEmail,
+        );
         const lockedResult = await idPasswordProvider.authorize!(
           {
             idType: "email",
             id: testEmail,
             password,
+            captchaToken: eleventhCaptcha,
           },
           {} as never,
         );
@@ -289,6 +339,154 @@ describe("Auth Providers", () => {
       } finally {
         await db.User.destroy({ where: { id: user.id } });
       }
+    });
+
+    it("requires CAPTCHA after 3 failures and burns token once", async () => {
+      const password = "mysecretpassword";
+      const hashedPassword = await hash(password, 10);
+      const testEmail = `${randomUUID()}@example.com`;
+      cleanupAttemptKeys.push(`auth:id:email:${testEmail}`);
+
+      const user = await db.User.create({
+        email: testEmail,
+        name: "Adaptive Captcha User",
+        password: hashedPassword,
+        roles: [],
+      });
+
+      try {
+        // First 3 wrong attempts reach password check without CAPTCHA.
+        for (let i = 0; i < 3; i++) {
+          const res = await idPasswordProvider.authorize!(
+            {
+              idType: "email",
+              id: testEmail,
+              password: "wrongpassword",
+            },
+            {} as never,
+          );
+          expect(res).to.equal(null);
+        }
+
+        // 4th attempt without CAPTCHA must throw even with the right password
+        let missingErr: Error | undefined;
+        try {
+          await idPasswordProvider.authorize!(
+            {
+              idType: "email",
+              id: testEmail,
+              password,
+            },
+            {} as never,
+          );
+        } catch (e) {
+          missingErr = e as Error;
+        }
+        expect(missingErr?.message).to.equal(captchaRequiredMessage);
+
+        // Wrong password with a valid CAPTCHA consumes that token permanently
+        const usedOnWrongAttempt = await mintSolvedCaptchaToken(
+          "email",
+          testEmail,
+        );
+        const wrongWithCaptcha = await idPasswordProvider.authorize!(
+          {
+            idType: "email",
+            id: testEmail,
+            password: "still-wrong-password",
+            captchaToken: usedOnWrongAttempt,
+          },
+          {} as never,
+        );
+        expect(wrongWithCaptcha).to.equal(null);
+
+        // Replaying the same CAPTCHA token must be rejected
+        let replayErr: Error | undefined;
+        try {
+          await idPasswordProvider.authorize!(
+            {
+              idType: "email",
+              id: testEmail,
+              password,
+              captchaToken: usedOnWrongAttempt,
+            },
+            {} as never,
+          );
+        } catch (e) {
+          replayErr = e as Error;
+        }
+        expect(replayErr?.message).to.equal(captchaInvalidMessage);
+
+        // Fresh solved CAPTCHA + right password succeeds and clears flag.
+        const freshCaptcha = await mintSolvedCaptchaToken("email", testEmail);
+        const authorized = await idPasswordProvider.authorize!(
+          {
+            idType: "email",
+            id: testEmail,
+            password,
+            captchaToken: freshCaptcha,
+          },
+          {} as never,
+        );
+        expect(authorized?.id).to.equal(user.id);
+
+        // Next login for this account requires no CAPTCHA
+        const nextLogin = await idPasswordProvider.authorize!(
+          {
+            idType: "email",
+            id: testEmail,
+            password,
+          },
+          {} as never,
+        );
+        expect(nextLogin?.id).to.equal(user.id);
+      } finally {
+        await db.User.destroy({ where: { id: user.id } });
+      }
+    });
+
+    it("enforces IP CAPTCHA against credential stuffing", async () => {
+      const botIp = `203.0.113.${Math.floor(Math.random() * 200) + 10}`;
+      cleanupAttemptKeys.push(`auth:ip:${botIp}`);
+
+      const reqAwareProviders = getProviders({
+        headers: { "x-forwarded-for": botIp },
+        connection: { remoteAddress: "127.0.0.1" },
+      });
+      const reqAwarePasswordProvider = reqAwareProviders.find(
+        (p) => p.id === "id-password",
+      ) as CredentialsConfig<Record<string, never>>;
+
+      for (let i = 0; i < 3; i++) {
+        const sprayedEmail = `sprayed-${i}-${randomUUID()}@example.com`;
+        cleanupAttemptKeys.push(`auth:id:email:${sprayedEmail}`);
+        const res = await reqAwarePasswordProvider.authorize!(
+          {
+            idType: "email",
+            id: sprayedEmail,
+            password: "wrongpassword",
+          },
+          {} as never,
+        );
+        expect(res).to.equal(null);
+      }
+
+      const fourthEmail = `sprayed-3-${randomUUID()}@example.com`;
+      cleanupAttemptKeys.push(`auth:id:email:${fourthEmail}`);
+      let ipCaptchaErr: Error | undefined;
+      try {
+        await reqAwarePasswordProvider.authorize!(
+          {
+            idType: "email",
+            id: fourthEmail,
+            password: "wrongpassword",
+          },
+          {} as never,
+        );
+      } catch (e) {
+        ipCaptchaErr = e as Error;
+      }
+      expect(ipCaptchaErr?.message).to.equal(captchaRequiredMessage);
     });
 
     it("rejects non-string id arrays and invalid types", async () => {
@@ -493,6 +691,74 @@ describe("Auth Providers", () => {
       } finally {
         await db.IdToken.destroy({ where: { email: attackerEmail } });
         await db.User.destroy({ where: { id: victim.id } });
+      }
+    });
+
+    it("requires CAPTCHA after 3 failed OTP login attempts", async () => {
+      const targetEmail = `otp-captcha-${randomUUID()}@example.com`;
+      cleanupAttemptKeys.push(`auth:id:email:${targetEmail}`);
+      await db.IdToken.create({
+        email: targetEmail,
+        token: "654321",
+        ip: "127.0.0.1",
+      });
+
+      let createdUserId: string | undefined;
+      try {
+        for (let i = 0; i < 3; i++) {
+          let otpErr: Error | undefined;
+          try {
+            await idTokenProvider.authorize!(
+              {
+                idType: "email",
+                id: targetEmail,
+                token: "000000",
+              },
+              {} as never,
+            );
+          } catch (e) {
+            otpErr = e as Error;
+          }
+          expect(otpErr?.message).to.include("验证码错误");
+        }
+
+        // 4th attempt without CAPTCHA must be blocked before OTP verification
+        let captchaErr: Error | undefined;
+        try {
+          await idTokenProvider.authorize!(
+            {
+              idType: "email",
+              id: targetEmail,
+              token: "654321",
+            },
+            {} as never,
+          );
+        } catch (e) {
+          captchaErr = e as Error;
+        }
+        expect(captchaErr?.message).to.equal(captchaRequiredMessage);
+
+        // Providing a valid solved CAPTCHA + valid OTP succeeds
+        const solvedCaptcha = await mintSolvedCaptchaToken(
+          "email",
+          targetEmail,
+        );
+        const user = await idTokenProvider.authorize!(
+          {
+            idType: "email",
+            id: targetEmail,
+            token: "654321",
+            captchaToken: solvedCaptcha,
+          },
+          {} as never,
+        );
+        expect(user).to.not.equal(null);
+        createdUserId = user?.id;
+      } finally {
+        await db.IdToken.destroy({ where: { email: targetEmail } });
+        if (createdUserId) {
+          await db.User.destroy({ where: { id: createdUserId } });
+        }
       }
     });
   });

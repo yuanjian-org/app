@@ -1,6 +1,6 @@
 import db from "../database/db";
 import sequelize from "../database/sequelize";
-import {
+import idTokensRouter, {
   resetPasswordImpl,
   updateMyPhoneAndPreference,
   sendImpl,
@@ -15,6 +15,9 @@ import sinon from "sinon";
 import moment from "moment";
 import { TRPCError } from "@trpc/server";
 import * as isDevModule from "shared/isDev";
+import { randomUUID } from "crypto";
+import { createCaptchaChallenge, baseCaptchaDifficulty } from "../captcha";
+import { captchaRequiredMessage, solveCaptchaChallenge } from "shared/captcha";
 
 describe("sendImpl", () => {
   let transaction: Transaction;
@@ -1020,5 +1023,153 @@ describe("updateMyPhoneAndPreference", () => {
     await user.reload({ transaction });
     void expect(user.phone).to.equal(nonChinaPhone);
     void expect(user.preference?.smsDisabled).to.deep.equal(["基础"]);
+  });
+});
+
+describe("idTokens adaptive CAPTCHA protection", function () {
+  this.timeout(10000);
+  const cleanupKeys: string[] = [];
+  const cleanupChallengeIds: string[] = [];
+
+  afterEach(async () => {
+    sinon.restore();
+    if (cleanupKeys.length > 0) {
+      await db.LoginAttempt.destroy({
+        where: { key: { [Op.in]: cleanupKeys } },
+      });
+      cleanupKeys.length = 0;
+    }
+    if (cleanupChallengeIds.length > 0) {
+      await db.UsedCaptchaChallenge.destroy({
+        where: { challengeId: { [Op.in]: cleanupChallengeIds } },
+      });
+      cleanupChallengeIds.length = 0;
+    }
+  });
+
+  it("allows 2 OTP sends and requires CAPTCHA on the 3rd", async () => {
+    const transaction = await sequelize.transaction();
+    sinon.stub(emailModule, "email").resolves();
+    sinon.stub(tokenModule, "generateToken").resolves(123456);
+
+    const targetEmail = `otp-send-${randomUUID()}@example.com`;
+    const ip = `198.51.100.${Math.floor(Math.random() * 200) + 10}`;
+
+    try {
+      // 1st send: no CAPTCHA
+      await sendImpl("email", targetEmail, ip, transaction);
+      await sequelize.query(
+        `UPDATE "IdTokens" SET "updatedAt" = :past WHERE email = :email`,
+        {
+          replacements: {
+            past: moment().subtract(65, "seconds").toDate(),
+            email: targetEmail,
+          },
+          transaction,
+        },
+      );
+
+      // 2nd send (1st resend): still no CAPTCHA
+      await sendImpl("email", targetEmail, ip, transaction);
+      await sequelize.query(
+        `UPDATE "IdTokens" SET "updatedAt" = :past WHERE email = :email`,
+        {
+          replacements: {
+            past: moment().subtract(65, "seconds").toDate(),
+            email: targetEmail,
+          },
+          transaction,
+        },
+      );
+
+      // 3rd send without CAPTCHA must be rejected
+      let captchaErr: Error | undefined;
+      try {
+        await sendImpl("email", targetEmail, ip, transaction);
+      } catch (e) {
+        captchaErr = e as Error;
+      }
+      expect(captchaErr?.message).to.equal(captchaRequiredMessage);
+
+      // 3rd send with valid solved Proof-of-Work CAPTCHA succeeds
+      const challenge = createCaptchaChallenge(baseCaptchaDifficulty);
+      cleanupChallengeIds.push(challenge.challengeToken.split(".")[0]);
+      const solved = await solveCaptchaChallenge(challenge);
+      await sendImpl("email", targetEmail, ip, transaction, solved);
+    } finally {
+      await transaction.rollback();
+    }
+  });
+
+  it("enforces CAPTCHA on resetPassword after 3 failed attempts", async () => {
+    const targetEmail = `reset-captcha-${randomUUID()}@example.com`;
+    const ip = `203.0.113.${Math.floor(Math.random() * 200) + 10}`;
+    cleanupKeys.push(`auth:ip:${ip}`, `auth:id:email:${targetEmail}`);
+
+    await db.IdToken.create({
+      email: targetEmail,
+      token: "654321",
+      ip,
+    });
+
+    const caller = idTokensRouter.createCaller({
+      req: {
+        headers: { "x-forwarded-for": ip },
+        connection: { remoteAddress: "127.0.0.1" },
+      },
+      res: {},
+    } as never);
+
+    try {
+      for (let i = 0; i < 3; i++) {
+        let wrongOtpErr: Error | undefined;
+        try {
+          await caller.resetPassword({
+            idType: "email",
+            id: targetEmail,
+            token: "111111",
+            password: "validNewPassword123",
+          });
+        } catch (e) {
+          wrongOtpErr = e as Error;
+        }
+        expect(wrongOtpErr?.message).to.include("验证码错误");
+      }
+
+      // 4th attempt without CAPTCHA is blocked before checking token
+      let captchaErr: Error | undefined;
+      try {
+        await caller.resetPassword({
+          idType: "email",
+          id: targetEmail,
+          token: "654321",
+          password: "validNewPassword123",
+        });
+      } catch (e) {
+        captchaErr = e as Error;
+      }
+      expect(captchaErr?.message).to.equal(captchaRequiredMessage);
+
+      // Solved CAPTCHA + valid OTP succeeds
+      const challenge = createCaptchaChallenge(baseCaptchaDifficulty);
+      cleanupChallengeIds.push(challenge.challengeToken.split(".")[0]);
+      const solved = await solveCaptchaChallenge(challenge);
+
+      await caller.resetPassword({
+        idType: "email",
+        id: targetEmail,
+        token: "654321",
+        password: "validNewPassword123",
+        captchaToken: solved,
+      });
+
+      const createdUser = await db.User.findOne({
+        where: { email: targetEmail },
+      });
+      expect(createdUser).to.not.equal(null);
+    } finally {
+      await db.IdToken.destroy({ where: { email: targetEmail } });
+      await db.User.destroy({ where: { email: targetEmail } });
+    }
   });
 });

@@ -498,5 +498,10 @@
   "一切静谧，万物安然": "All quiet, everything at peace.",
   "role-features": "Features vary by role. If you can't find what you need, ",
   "。": ".",
-  "welcome-to-book": "Book an appointment anytime for career guidance, interview prep, relationship advice, or any other topic that matters to you:"
+  "welcome-to-book": "Book an appointment anytime for career guidance, interview prep, relationship advice, or any other topic that matters to you:",
+  "点击或滑动完成安全验证": "Click or slide to verify you are human",
+  "正在进行安全验证...": "Verifying...",
+  "安全验证已通过": "Security verification complete",
+  "安全验证加载失败，点击重试": "Verification failed to load, click to retry",
+  "重新验证": "Verify again"
 }
