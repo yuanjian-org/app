@@ -19,7 +19,8 @@ import {
   enforceCaptchaIfRequired,
   maxTargetIdLength,
   recordAuthFailure,
-  recordPasswordFailure,
+  reservePasswordLockoutSlot,
+  withUnverifiedAuthGate,
 } from "../captcha";
 
 // Precomputed bcrypt hash (cost 10) used when a user does not exist or has no
@@ -40,6 +41,17 @@ function isBoundedNonEmptyString(
 ): value is string {
   return (
     typeof value === "string" && value.length > 0 && value.length <= maxLen
+  );
+}
+
+function isBoundedTrimmedString(
+  value: unknown,
+  maxLen: number,
+): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= maxLen
   );
 }
 
@@ -70,7 +82,7 @@ export function getProviders(
 
         if (
           !isValidIdType(idType) ||
-          !isBoundedNonEmptyString(id, maxTargetIdLength) ||
+          !isBoundedTrimmedString(id, maxTargetIdLength) ||
           !isBoundedNonEmptyString(password, maxPasswordInputLength)
         ) {
           if (clientIp) {
@@ -79,51 +91,65 @@ export function getProviders(
           return null;
         }
 
-        const { targetPasswordFailures } = await enforceCaptchaIfRequired(
-          { scope: "auth", ip: clientIp, idType, id },
-          captchaToken,
-        );
-
-        const idField = idType === "phone" ? "phone" : "email";
-        const rateLimitKey = `${idField}:${id}`;
-
-        if (targetPasswordFailures >= authAccountLockoutThreshold) {
-          console.error(
-            `Password login locked out after ${authAccountLockoutThreshold} ` +
-              `failed attempts for ${rateLimitKey}`,
-          );
-          await recordPasswordFailure({ ip: clientIp, idType, id });
-          await compare(password, dummyPasswordHash);
-          return null;
-        }
-
-        const user = await db.User.findOne({
-          where: { [idField]: id },
-          attributes: [...userAttributes, "password"],
-          include: userInclude,
-        });
-        // Privileged users are prohibited from logging in with a password,
-        // except on the demo site or in local development.
-        const canUsePassword =
-          Boolean(user && user.password) &&
-          (whiteLabel === "demo" || !isPasswordProhibited(user!.roles));
-        const targetHash =
-          canUsePassword && user?.password ? user.password : dummyPasswordHash;
-        const match = await compare(password, targetHash);
-
-        if (!canUsePassword || !match) {
-          await recordPasswordFailure({ ip: clientIp, idType, id });
-          if (targetPasswordFailures + 1 >= authAccountLockoutThreshold) {
-            console.error(
-              `Password login reached ${authAccountLockoutThreshold} ` +
-                `failed attempts for ${rateLimitKey}`,
+        return await withUnverifiedAuthGate(
+          { ip: clientIp, idType, id, captchaToken },
+          async () => {
+            const { captchaVerified } = await enforceCaptchaIfRequired(
+              { scope: "auth", ip: clientIp, idType, id },
+              captchaToken,
             );
-          }
-          return null;
-        }
+            const { attemptCount, lockedOut } =
+              await reservePasswordLockoutSlot({
+                idType,
+                id,
+                captchaVerified,
+              });
 
-        await clearTargetAuthFailures(idType, id);
-        return user;
+            const idField = idType === "phone" ? "phone" : "email";
+            const rateLimitKey = `${idField}:${id}`;
+
+            if (lockedOut) {
+              console.error(
+                `Password login locked out after ` +
+                  `${authAccountLockoutThreshold} failed attempts for ` +
+                  `${rateLimitKey}`,
+              );
+              await recordAuthFailure({ ip: clientIp, idType, id });
+              await compare(password, dummyPasswordHash);
+              return null;
+            }
+
+            const user = await db.User.findOne({
+              where: { [idField]: id },
+              attributes: [...userAttributes, "password"],
+              include: userInclude,
+            });
+            // Privileged users are prohibited from logging in with a password,
+            // except on the demo site or in local development.
+            const canUsePassword =
+              Boolean(user && user.password) &&
+              (whiteLabel === "demo" || !isPasswordProhibited(user!.roles));
+            const targetHash =
+              canUsePassword && user?.password
+                ? user.password
+                : dummyPasswordHash;
+            const match = await compare(password, targetHash);
+
+            if (!canUsePassword || !match) {
+              await recordAuthFailure({ ip: clientIp, idType, id });
+              if (attemptCount >= authAccountLockoutThreshold) {
+                console.error(
+                  `Password login reached ${authAccountLockoutThreshold} ` +
+                    `failed attempts for ${rateLimitKey}`,
+                );
+              }
+              return null;
+            }
+
+            await clearTargetAuthFailures(idType, id);
+            return user;
+          },
+        );
       },
     },
 
@@ -149,8 +175,8 @@ export function getProviders(
 
         if (
           !isValidIdType(idType) ||
-          !isBoundedNonEmptyString(id, maxTargetIdLength) ||
-          !isBoundedNonEmptyString(token, maxOtpInputLength)
+          !isBoundedTrimmedString(id, maxTargetIdLength) ||
+          !isBoundedTrimmedString(token, maxOtpInputLength)
         ) {
           if (clientIp) {
             await recordAuthFailure({ ip: clientIp });
@@ -158,26 +184,31 @@ export function getProviders(
           return null;
         }
 
-        await enforceCaptchaIfRequired(
-          { scope: "auth", ip: clientIp, idType, id },
-          captchaToken,
+        return await withUnverifiedAuthGate(
+          { ip: clientIp, idType, id, captchaToken },
+          async () => {
+            await enforceCaptchaIfRequired(
+              { scope: "auth", ip: clientIp, idType, id },
+              captchaToken,
+            );
+
+            const idField = idType === "phone" ? "phone" : "email";
+            await checkAndDeleteIdToken(idType, id, token, { ip: clientIp });
+
+            return await sequelize.transaction(async (transaction) => {
+              let u = await db.User.findOne({
+                where: { [idField]: id },
+                attributes: userAttributes,
+                include: userInclude,
+                transaction,
+              });
+              if (!u) {
+                u = await db.User.create({ [idField]: id }, { transaction });
+              }
+              return u;
+            });
+          },
         );
-
-        const idField = idType === "phone" ? "phone" : "email";
-        await checkAndDeleteIdToken(idType, id, token, { ip: clientIp });
-
-        return await sequelize.transaction(async (transaction) => {
-          let u = await db.User.findOne({
-            where: { [idField]: id },
-            attributes: userAttributes,
-            include: userInclude,
-            transaction,
-          });
-          if (!u) {
-            u = await db.User.create({ [idField]: id }, { transaction });
-          }
-          return u;
-        });
       },
     },
 

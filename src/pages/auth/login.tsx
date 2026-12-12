@@ -277,6 +277,7 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
   const [id, setId] = useState<string>("");
   const [reset, setReset] = useState<boolean>(false);
   const [resetState, setResetState] = useState<IdTokenInputsState>();
+  const [otpRefreshKey, setOtpRefreshKey] = useState(0);
   const [password, setPassword] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
@@ -284,12 +285,14 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
     idType === "email" ? isValidEmail(val) : isValidPhone(val);
 
   const activeId = reset ? (resetState?.id ?? "") : id;
-  const isAuthCaptchaEligible = !reset || Boolean(resetState?.isValid);
+  const isActiveIdValid = isIdFormatValid(activeId);
+  const hasResetToken = (resetState?.token.length ?? 0) > 0;
+  const isAuthCaptchaEligible = !reset || (hasResetToken && isActiveIdValid);
   const captcha = useAdaptiveCaptcha({
     scope: "auth",
     idType,
     id: activeId,
-    isIdValid: isIdFormatValid(activeId),
+    isIdValid: isActiveIdValid,
     enabled: isAuthCaptchaEligible,
   });
 
@@ -322,10 +325,12 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
       });
       setId(resetState.id);
       setReset(false);
+      setResetState(undefined);
       setPassword("");
       await captcha.refreshStatus();
       toast.success("密码重置成功，请使用新密码登录。");
     } catch (err) {
+      setOtpRefreshKey((k) => k + 1);
       const errMsg = err instanceof Error ? err.message : undefined;
       if (isCaptchaErrorMessage(errMsg)) {
         await captcha.forceRequire();
@@ -375,7 +380,11 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
   return (
     <VStack spacing={sectionSpacing} my={sectionSpacing}>
       {reset ? (
-        <IdTokenInputs idType={idType} onStateChange={setResetState} />
+        <IdTokenInputs
+          idType={idType}
+          onStateChange={setResetState}
+          statusRefreshKey={otpRefreshKey}
+        />
       ) : idType === "email" ? (
         <EmailInput value={id} onChange={setId} />
       ) : (
@@ -408,6 +417,7 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
         <LoginCaptcha
           required={captcha.required}
           challenge={captcha.challenge}
+          isVerified={Boolean(captcha.captchaToken)}
           resetKey={captcha.resetKey}
           onVerified={captcha.setCaptchaToken}
           requestFreshChallenge={captcha.requestFreshChallenge}
@@ -419,6 +429,7 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
           w="50%"
           onClick={() => {
             setReset(!reset);
+            setResetState(undefined);
             setPassword("");
           }}
         >
@@ -529,22 +540,25 @@ function IdTokenPanel({ idType }: { idType: IdType }) {
   const callbackUrl = useCallbackUrl();
 
   const [state, setState] = useState<IdTokenInputsState>();
+  const [otpRefreshKey, setOtpRefreshKey] = useState(0);
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
   const currentId = state?.id ?? "";
   const isCurrentIdValid =
     idType === "phone" ? isValidPhone(currentId) : isValidEmail(currentId);
 
+  const hasEnteredToken = (state?.token.length ?? 0) > 0;
   const isTokenComplete = Boolean(state?.isValid);
+  const isAuthCaptchaEligible = hasEnteredToken && isCurrentIdValid;
   const captcha = useAdaptiveCaptcha({
     scope: "auth",
     idType,
     id: currentId,
     isIdValid: isCurrentIdValid,
-    enabled: isTokenComplete,
+    enabled: isAuthCaptchaEligible,
   });
 
-  const showAuthCaptcha = isTokenComplete && captcha.required;
+  const showAuthCaptcha = isAuthCaptchaEligible && captcha.required;
   const canSubmit =
     isTokenComplete && (!showAuthCaptcha || Boolean(captcha.captchaToken));
 
@@ -563,6 +577,7 @@ function IdTokenPanel({ idType }: { idType: IdType }) {
       });
       if (!res || res.error) {
         console.log("Login failed. res:", res);
+        setOtpRefreshKey((k) => k + 1);
         if (res?.error === "CredentialsSignin") {
           toast.error(
             `登录失败，请检查${idType === "phone" ? "手机号" : "邮箱"}和验证码。`,
@@ -580,6 +595,7 @@ function IdTokenPanel({ idType }: { idType: IdType }) {
         if (callbackUrl !== "/") window.location.href = callbackUrl;
       }
     } catch (err) {
+      setOtpRefreshKey((k) => k + 1);
       toastSignInError(err);
       await captcha.refreshStatus();
     } finally {
@@ -590,11 +606,16 @@ function IdTokenPanel({ idType }: { idType: IdType }) {
   return (
     <>
       <VStack spacing={sectionSpacing} my={sectionSpacing}>
-        <IdTokenInputs idType={idType} onStateChange={setState} />
+        <IdTokenInputs
+          idType={idType}
+          onStateChange={setState}
+          statusRefreshKey={otpRefreshKey}
+        />
         {showAuthCaptcha && (
           <LoginCaptcha
             required={captcha.required}
             challenge={captcha.challenge}
+            isVerified={Boolean(captcha.captchaToken)}
             resetKey={captcha.resetKey}
             onVerified={captcha.setCaptchaToken}
             requestFreshChallenge={captcha.requestFreshChallenge}

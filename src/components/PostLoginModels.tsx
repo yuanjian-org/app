@@ -92,6 +92,7 @@ const buttonWidth = "120px";
 export function SetEmailModal({ cancel }: { cancel: () => void }) {
   const { update } = useSession();
   const [state, setState] = useState<IdTokenInputsState>();
+  const [otpRefreshKey, setOtpRefreshKey] = useState(0);
   const [loading, setLoading] = useState(false);
 
   const submit = async () => {
@@ -107,6 +108,8 @@ export function SetEmailModal({ cancel }: { cancel: () => void }) {
       // be refreshed including the caller to this modal, so we don't need to
       // manually close this modal.
       await update();
+    } catch {
+      setOtpRefreshKey((k) => k + 1);
     } finally {
       setLoading(false);
     }
@@ -124,6 +127,7 @@ export function SetEmailModal({ cancel }: { cancel: () => void }) {
               idType="email"
               onStateChange={setState}
               buttonWidth={buttonWidth}
+              statusRefreshKey={otpRefreshKey}
             />
           </VStack>
         </ModalBody>
@@ -159,6 +163,7 @@ export function SetPhoneModal({
 }) {
   const { update } = useSession();
   const [state, setState] = useState<IdTokenInputsState>();
+  const [otpRefreshKey, setOtpRefreshKey] = useState(0);
   const [loading, setLoading] = useState(false);
 
   const submit = async () => {
@@ -174,6 +179,8 @@ export function SetPhoneModal({
       // be refreshed including the caller to this modal, so we don't need to
       // manually close this modal.
       await update();
+    } catch {
+      setOtpRefreshKey((k) => k + 1);
     } finally {
       setLoading(false);
     }
@@ -193,6 +200,7 @@ export function SetPhoneModal({
               idType="phone"
               onStateChange={setState}
               buttonWidth={buttonWidth}
+              statusRefreshKey={otpRefreshKey}
             />
 
             <HStack spacing={2} w="full">

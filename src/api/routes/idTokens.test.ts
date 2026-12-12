@@ -1230,4 +1230,50 @@ describe("idTokens adaptive CAPTCHA protection", function () {
       await db.User.destroy({ where: { id: admin.id } });
     }
   });
+
+  it("blocks concurrent idTokens.send burst from one IP", async () => {
+    const attackerIp = `198.51.100.${Math.floor(Math.random() * 200) + 10}`;
+    const phones = Array.from({ length: 5 }, () => {
+      const randDigits = String(Math.floor(Math.random() * 1e8)).padStart(
+        8,
+        "0",
+      );
+      return `+86139${randDigits}`;
+    });
+    cleanupKeys.push(
+      `otp-send:ip:${attackerIp}`,
+      ...phones.map((p) => `otp-send:id:phone:${p}`),
+    );
+
+    const smsStub = sinon.stub(smsModule, "sms").callsFake(async () => {
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    sinon.stub(tokenModule, "generateToken").resolves(123456);
+
+    const caller = idTokensRouter.createCaller({
+      req: {
+        headers: { "x-forwarded-for": attackerIp },
+        connection: { remoteAddress: "127.0.0.1" },
+      },
+      res: {},
+    } as never);
+
+    try {
+      const outcomes = await Promise.allSettled(
+        phones.map((phone) => caller.send({ idType: "phone", id: phone })),
+      );
+      const succeeded = outcomes.filter((o) => o.status === "fulfilled");
+      const rateLimited = outcomes.filter(
+        (o): o is PromiseRejectedResult =>
+          o.status === "rejected" &&
+          (o.reason as Error).message.includes("验证码发送过于频繁"),
+      );
+
+      expect(succeeded.length).to.equal(1);
+      expect(rateLimited.length).to.equal(4);
+      expect(smsStub.callCount).to.equal(1);
+    } finally {
+      await db.IdToken.destroy({ where: { phone: { [Op.in]: phones } } });
+    }
+  });
 });

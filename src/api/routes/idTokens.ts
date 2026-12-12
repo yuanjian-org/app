@@ -26,7 +26,12 @@ import { email } from "../../api/email";
 import { checkAndDeleteIdToken } from "../../api/checkAndDeleteIdToken";
 import _ from "lodash";
 import { isPasswordProhibited } from "shared/Role";
-import { enforceCaptchaIfRequired, recordOtpSendAttempt } from "../captcha";
+import {
+  acquireOtpSendLocks,
+  enforceCaptchaIfRequired,
+  recordOtpSendAttempt,
+  withUnverifiedAuthGate,
+} from "../captcha";
 
 export async function sendImpl(
   idType: IdType,
@@ -56,6 +61,10 @@ export async function sendImpl(
       throw generalBadRequestError("请输入有效的邮箱地址。");
     }
   }
+
+  // Serialize concurrent OTP send requests sharing the same IP or target ID so
+  // parallel bursts cannot bypass the 60s cooldown or otpSendCaptchaThreshold.
+  await acquireOtpSendLocks({ ip, idType, id, transaction });
 
   const idField = idType === "phone" ? "phone" : "email";
   /**
@@ -304,17 +313,22 @@ const resetPassword = procedure
         throw generalBadRequestError("请输入有效的邮箱地址。");
       }
 
-      await enforceCaptchaIfRequired(
-        { scope: "auth", ip, idType, id },
-        captchaToken,
+      await withUnverifiedAuthGate(
+        { ip, idType, id, captchaToken },
+        async () => {
+          await enforceCaptchaIfRequired(
+            { scope: "auth", ip, idType, id },
+            captchaToken,
+          );
+
+          // Keep this slow function outside the transaction and after CAPTCHA.
+          const hashed = await hash(password, 10);
+
+          await sequelize.transaction(async (transaction) => {
+            await resetPasswordImpl(idType, id, token, hashed, transaction, ip);
+          });
+        },
       );
-
-      // Keep this slow function outside the transaction and after CAPTCHA.
-      const hashed = await hash(password, 10);
-
-      await sequelize.transaction(async (transaction) => {
-        await resetPasswordImpl(idType, id, token, hashed, transaction, ip);
-      });
     },
   );
 

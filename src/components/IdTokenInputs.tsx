@@ -5,7 +5,7 @@ import {
   InputGroup,
   InputRightElement,
 } from "@chakra-ui/react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import trpc from "../trpc";
 import { isValidEmail } from "shared/strings/isValidEmail";
 import { isValidPhone } from "shared/strings/isValidPhone";
@@ -28,10 +28,12 @@ export default function IdTokenInputs({
   idType,
   onStateChange,
   buttonWidth = "120px",
+  statusRefreshKey = 0,
 }: {
   idType: IdType;
   onStateChange: (state: IdTokenInputsState) => void;
   buttonWidth?: string;
+  statusRefreshKey?: number;
 }) {
   const { t } = useTranslation("common");
   const [id, setId] = useState("");
@@ -44,20 +46,32 @@ export default function IdTokenInputs({
   const isValidState = (val: string, tok: string) =>
     isValidId(val) && tok.length === tokenLength;
 
-  const hasCompleteToken = token.length === tokenLength;
+  const hasEnteredToken = token.length > 0;
 
   const captcha = useAdaptiveCaptcha({
     scope: "otp-send",
     idType,
     id,
     isIdValid: isValidId(id),
-    enabled: countdown === 0 && !hasCompleteToken,
+    enabled: countdown === 0,
   });
+  const { refreshStatus } = captcha;
 
-  // Hide the otp-send CAPTCHA while a complete 6-digit OTP is entered so it
-  // never renders simultaneously alongside a parent form's auth CAPTCHA.
+  const prevRefreshKeyRef = useRef(statusRefreshKey);
+  useEffect(() => {
+    if (prevRefreshKeyRef.current === statusRefreshKey) {
+      return;
+    }
+    prevRefreshKeyRef.current = statusRefreshKey;
+    if (countdown === 0) {
+      void refreshStatus();
+    }
+  }, [countdown, refreshStatus, statusRefreshKey]);
+
+  // Hide the otp-send CAPTCHA whenever any OTP digits are entered so editing
+  // an OTP never causes mid-typing layout jumps or dual CAPTCHA widgets.
   const showSendCaptcha =
-    countdown === 0 && !hasCompleteToken && captcha.required;
+    countdown === 0 && !hasEnteredToken && captcha.required;
   const canSendToken =
     isValidId(id) &&
     countdown === 0 &&
@@ -73,10 +87,10 @@ export default function IdTokenInputs({
   };
 
   const sendToken = async () => {
-    // If a complete 6-digit OTP was already typed and the user clicks resend
-    // when otp-send CAPTCHA is required, clear the stale OTP so the single
-    // otp-send CAPTCHA widget is revealed in place of the parent auth CAPTCHA.
-    if (hasCompleteToken && captcha.required && !captcha.captchaToken) {
+    // If OTP digits were already typed and the user clicks resend when
+    // otp-send CAPTCHA is required, clear the stale OTP to reveal the single
+    // otp-send CAPTCHA widget without firing an unverified RPC.
+    if (hasEnteredToken && captcha.required && !captcha.captchaToken) {
       clearEnteredToken();
       return;
     }
@@ -106,7 +120,7 @@ export default function IdTokenInputs({
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : undefined;
       if (isCaptchaErrorMessage(errMsg)) {
-        if (hasCompleteToken) {
+        if (hasEnteredToken) {
           clearEnteredToken();
         }
         await captcha.forceRequire();
@@ -153,6 +167,7 @@ export default function IdTokenInputs({
         <LoginCaptcha
           required={captcha.required}
           challenge={captcha.challenge}
+          isVerified={Boolean(captcha.captchaToken)}
           resetKey={captcha.resetKey}
           onVerified={captcha.setCaptchaToken}
           requestFreshChallenge={captcha.requestFreshChallenge}

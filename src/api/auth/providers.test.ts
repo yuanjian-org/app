@@ -10,7 +10,11 @@ import * as checkAndDeleteIdTokenModule from "../checkAndDeleteIdToken";
 import * as isDevModule from "shared/isDev";
 import * as whiteLabelModule from "shared/WhiteLabel";
 import { CredentialsConfig } from "next-auth/providers/credentials";
-import { createCaptchaChallenge, getCaptchaRequirement } from "../captcha";
+import {
+  createCaptchaChallenge,
+  escalatedCaptchaDifficulty,
+  getCaptchaRequirement,
+} from "../captcha";
 import {
   captchaInvalidMessage,
   captchaRequiredMessage,
@@ -605,6 +609,173 @@ describe("Auth Providers", function () {
         expect(nonStringPassword).to.equal(null);
       } finally {
         await db.User.destroy({ where: { id: user.id } });
+      }
+    });
+
+    it("caps concurrent pre-solved CAPTCHA burst at 10 checks", async () => {
+      const password = "mysecretpassword";
+      const hashedPassword = await hash(password, 10);
+      const testEmail = `${randomUUID()}@example.com`;
+      cleanupAttemptKeys.push(
+        `auth:id:email:${testEmail}`,
+        `pwd-lockout:id:email:${testEmail}`,
+      );
+
+      const user = await db.User.create({
+        email: testEmail,
+        name: "Concurrent Lockout User",
+        password: hashedPassword,
+        roles: [],
+      });
+
+      try {
+        // Pre-solve 14 escalated single-use CAPTCHAs offline and fire them all
+        // concurrently in a single parallel burst.
+        const tokens: string[] = [];
+        for (let i = 0; i < 14; i++) {
+          const challenge = createCaptchaChallenge(escalatedCaptchaDifficulty);
+          cleanupChallengeIds.push(challenge.challengeToken.split(".")[0]);
+          tokens.push(
+            await solveCaptchaChallenge(challenge, { chunkSize: 65536 }),
+          );
+        }
+
+        const findOneSpy = sinon.spy(db.User, "findOne");
+        const results = await Promise.all(
+          tokens.map(
+            async (captchaToken, idx) =>
+              await idPasswordProvider.authorize!(
+                {
+                  idType: "email",
+                  id: testEmail,
+                  password: `wrong-guess-${idx}`,
+                  captchaToken,
+                },
+                {} as never,
+              ),
+          ),
+        );
+
+        for (const r of results) {
+          expect(r).to.equal(null);
+        }
+        expect(findOneSpy.callCount).to.equal(10);
+
+        // Immediate follow-up with the real password must remain locked out.
+        const extraChallenge = createCaptchaChallenge(
+          escalatedCaptchaDifficulty,
+        );
+        cleanupChallengeIds.push(extraChallenge.challengeToken.split(".")[0]);
+        const extraToken = await solveCaptchaChallenge(extraChallenge, {
+          chunkSize: 65536,
+        });
+        const locked = await idPasswordProvider.authorize!(
+          {
+            idType: "email",
+            id: testEmail,
+            password,
+            captchaToken: extraToken,
+          },
+          {} as never,
+        );
+        expect(locked).to.equal(null);
+      } finally {
+        await db.User.destroy({ where: { id: user.id } });
+      }
+    });
+
+    it("blocks clean-IP zero-CAPTCHA burst while allowing NAT", async () => {
+      const natIp = `198.51.100.${Math.floor(Math.random() * 200) + 10}`;
+      const botIp = `203.0.113.${Math.floor(Math.random() * 200) + 10}`;
+      const password = "mysecretpassword";
+      const hashedPassword = await hash(password, 10);
+      const emailA = `nat-a-${randomUUID()}@example.com`;
+      const emailB = `nat-b-${randomUUID()}@example.com`;
+      cleanupAttemptKeys.push(
+        `auth:ip:${natIp}`,
+        `auth:ip:${botIp}`,
+        `auth:id:email:${emailA}`,
+        `pwd-lockout:id:email:${emailA}`,
+        `auth:id:email:${emailB}`,
+        `pwd-lockout:id:email:${emailB}`,
+      );
+
+      const userA = await db.User.create({
+        email: emailA,
+        name: "NAT User A",
+        password: hashedPassword,
+        roles: [],
+      });
+      const userB = await db.User.create({
+        email: emailB,
+        name: "NAT User B",
+        password: hashedPassword,
+        roles: [],
+      });
+
+      try {
+        // Two legitimate users on the same shared NAT IP succeed concurrently
+        // without triggering false CAPTCHAs.
+        const natProvider = getProviders({
+          headers: { "x-forwarded-for": natIp },
+          connection: { remoteAddress: "127.0.0.1" },
+        }).find((p) => p.id === "id-password") as CredentialsConfig<
+          Record<string, never>
+        >;
+
+        const [resA, resB] = await Promise.all(
+          [emailA, emailB].map(
+            async (id) =>
+              await natProvider.authorize!(
+                { idType: "email", id, password },
+                {} as never,
+              ),
+          ),
+        );
+        expect(resA?.id).to.equal(userA.id);
+        expect(resB?.id).to.equal(userB.id);
+
+        // A credential-stuffing bot blasting 6 concurrent unverified requests
+        // from one clean IP tests at most 1 password before CAPTCHA activates.
+        const botProvider = getProviders({
+          headers: { "x-forwarded-for": botIp },
+          connection: { remoteAddress: "127.0.0.1" },
+        }).find((p) => p.id === "id-password") as CredentialsConfig<
+          Record<string, never>
+        >;
+
+        const targets = Array.from({ length: 6 }, (_, idx) => {
+          const email = `burst-${idx}-${randomUUID()}@example.com`;
+          cleanupAttemptKeys.push(
+            `auth:id:email:${email}`,
+            `pwd-lockout:id:email:${email}`,
+          );
+          return email;
+        });
+
+        const outcomes = await Promise.allSettled(
+          targets.map(
+            async (email) =>
+              await botProvider.authorize!(
+                { idType: "email", id: email, password: "wrong-password" },
+                {} as never,
+              ),
+          ),
+        );
+        const nullReturns = outcomes.filter(
+          (o) => o.status === "fulfilled" && o.value === null,
+        );
+        const captchaRejections = outcomes.filter(
+          (o): o is PromiseRejectedResult =>
+            o.status === "rejected" &&
+            (o.reason as Error).message === captchaRequiredMessage,
+        );
+        expect(nullReturns.length).to.equal(1);
+        expect(captchaRejections.length).to.equal(5);
+      } finally {
+        await db.User.destroy({
+          where: { id: { [Op.in]: [userA.id, userB.id] } },
+        });
       }
     });
   });

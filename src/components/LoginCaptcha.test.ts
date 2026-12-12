@@ -357,4 +357,84 @@ describe("LoginCaptcha component", () => {
     expect(queryByTestId("login-captcha-verified")).to.equal(null);
     expect(tokens).to.deep.equal([]);
   });
+
+  it("preserves verified UI across remount and expires in hook", async () => {
+    const shortLivedChallenge: CaptchaChallenge = {
+      ...sampleChallenge,
+      challengeToken: "short.sig",
+      difficulty: 6,
+      expiresAt: Date.now() + 2120,
+    };
+
+    const queryStatus = () =>
+      Promise.resolve({ required: true, challenge: shortLivedChallenge });
+    const createChallenge = () => Promise.resolve(shortLivedChallenge);
+
+    function RemountHarness() {
+      const [showWidget, setShowWidget] = React.useState(true);
+      const captcha = mod.useAdaptiveCaptcha({
+        scope: "auth",
+        idType: "email",
+        id: "remount@example.com",
+        isIdValid: true,
+        queryStatus,
+        createChallenge,
+      });
+      return React.createElement(
+        chakra.ChakraProvider,
+        null,
+        React.createElement(
+          "button",
+          {
+            type: "button",
+            "aria-label": "toggle-mount",
+            onClick: () => setShowWidget((v) => !v),
+          },
+          "toggle",
+        ),
+        React.createElement(
+          "div",
+          { "data-testid": "hook-token" },
+          captcha.captchaToken ?? "none",
+        ),
+        showWidget
+          ? React.createElement(mod.default, {
+              required: captcha.required,
+              challenge: captcha.challenge,
+              isVerified: Boolean(captcha.captchaToken),
+              resetKey: captcha.resetKey,
+              onVerified: captcha.setCaptchaToken,
+              requestFreshChallenge: captcha.requestFreshChallenge,
+            })
+          : null,
+      );
+    }
+
+    const { findByTestId, getByLabelText, getByTestId, queryByTestId } =
+      rtl.render(React.createElement(RemountHarness));
+
+    const trigger = await findByTestId("login-captcha-trigger");
+    rtl.fireEvent.click(trigger);
+    await findByTestId("login-captcha-verified");
+    expect(
+      getByTestId("hook-token").textContent?.startsWith("short.sig."),
+    ).to.equal(true);
+
+    // Unmount and immediately remount: widget must render as verified.
+    rtl.fireEvent.click(getByLabelText("toggle-mount"));
+    expect(queryByTestId("login-captcha-verified")).to.equal(null);
+    rtl.fireEvent.click(getByLabelText("toggle-mount"));
+    expect(queryByTestId("login-captcha-verified")).to.not.equal(null);
+
+    // Unmount again and let the controller's pre-expiry timer fire while the
+    // widget is unmounted: token must clear and remount back in idle state.
+    rtl.fireEvent.click(getByLabelText("toggle-mount"));
+    await rtl.act(async () => {
+      await new Promise((r) => setTimeout(r, 220));
+    });
+    expect(getByTestId("hook-token").textContent).to.equal("none");
+
+    rtl.fireEvent.click(getByLabelText("toggle-mount"));
+    expect(queryByTestId("login-captcha-trigger")).to.not.equal(null);
+  });
 });

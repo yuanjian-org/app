@@ -66,6 +66,7 @@ export function useAdaptiveCaptcha({
   const [required, setRequired] = useState(false);
   const [challenge, setChallenge] = useState<CaptchaChallenge | null>(null);
   const [captchaToken, setCaptchaTokenState] = useState<string | undefined>();
+  const [solvedExpiresAt, setSolvedExpiresAt] = useState<number | null>(null);
   const [resetKey, setResetKey] = useState(0);
 
   const targetId = isIdValid ? id.trim() : null;
@@ -83,32 +84,53 @@ export function useAdaptiveCaptcha({
     setChallenge(next);
   }, []);
 
+  const clearSolvedToken = useCallback(() => {
+    solvedMetaRef.current = null;
+    setCaptchaTokenState(undefined);
+    setSolvedExpiresAt(null);
+  }, []);
+
   const setCaptchaToken: OnCaptchaVerified = useCallback(
     (nextToken, solvedChallenge) => {
-      setCaptchaTokenState(nextToken);
       if (!nextToken) {
-        solvedMetaRef.current = null;
+        clearSolvedToken();
         return;
       }
+      setCaptchaTokenState(nextToken);
       const active = solvedChallenge ?? challengeRef.current;
       if (solvedChallenge) {
         updateChallenge(solvedChallenge);
       }
+      const expiresAt = active?.expiresAt ?? 0;
       solvedMetaRef.current = {
         token: nextToken,
         difficulty: active?.difficulty ?? 0,
-        expiresAt: active?.expiresAt ?? 0,
+        expiresAt,
       };
+      setSolvedExpiresAt(expiresAt > 0 ? expiresAt : null);
     },
-    [updateChallenge],
+    [clearSolvedToken, updateChallenge],
   );
+
+  // Expire solved token in the controller before server TTL elapses, even if
+  // <LoginCaptcha /> is temporarily unmounted by its parent form.
+  useEffect(() => {
+    if (!captchaToken || solvedExpiresAt === null) {
+      return;
+    }
+    const remainingMs = Math.max(0, solvedExpiresAt - Date.now() - 2000);
+    const timer = setTimeout(() => {
+      clearSolvedToken();
+      setResetKey((k) => k + 1);
+    }, remainingMs);
+    return () => clearTimeout(timer);
+  }, [captchaToken, clearSolvedToken, solvedExpiresAt]);
 
   const fetchStatus = useCallback(
     async (forceResetToken: boolean) => {
       const reqId = ++latestQueryId.current;
       if (forceResetToken) {
-        solvedMetaRef.current = null;
-        setCaptchaTokenState(undefined);
+        clearSolvedToken();
       }
       try {
         const status = await queryStatus({
@@ -122,8 +144,7 @@ export function useAdaptiveCaptcha({
         setRequired(status.required);
         if (!status.required) {
           updateChallenge(null);
-          solvedMetaRef.current = null;
-          setCaptchaTokenState(undefined);
+          clearSolvedToken();
           return;
         }
 
@@ -141,8 +162,7 @@ export function useAdaptiveCaptcha({
         }
 
         if (solved !== null) {
-          solvedMetaRef.current = null;
-          setCaptchaTokenState(undefined);
+          clearSolvedToken();
           updateChallenge(status.challenge);
           setResetKey((k) => k + 1);
           return;
@@ -169,7 +189,7 @@ export function useAdaptiveCaptcha({
         // server-side enforcement remains authoritative.
       }
     },
-    [queryStatus, scope, idType, targetId, updateChallenge],
+    [clearSolvedToken, queryStatus, scope, idType, targetId, updateChallenge],
   );
 
   useEffect(() => {
@@ -186,8 +206,7 @@ export function useAdaptiveCaptcha({
     useCallback(async (): Promise<CaptchaChallenge> => {
       const startedContextKey = contextKeyRef.current;
       latestQueryId.current += 1;
-      solvedMetaRef.current = null;
-      setCaptchaTokenState(undefined);
+      clearSolvedToken();
       const next = await createChallenge({
         scope,
         idType,
@@ -197,7 +216,14 @@ export function useAdaptiveCaptcha({
         updateChallenge(next);
       }
       return next;
-    }, [createChallenge, scope, idType, targetId, updateChallenge]);
+    }, [
+      clearSolvedToken,
+      createChallenge,
+      scope,
+      idType,
+      targetId,
+      updateChallenge,
+    ]);
 
   const refreshStatus = useCallback(async () => {
     await fetchStatus(true);
@@ -206,8 +232,7 @@ export function useAdaptiveCaptcha({
   const forceRequire = useCallback(async () => {
     const reqId = ++latestQueryId.current;
     setRequired(true);
-    solvedMetaRef.current = null;
-    setCaptchaTokenState(undefined);
+    clearSolvedToken();
     try {
       const next = await createChallenge({
         scope,
@@ -225,15 +250,21 @@ export function useAdaptiveCaptcha({
       updateChallenge(null);
     }
     setResetKey((k) => k + 1);
-  }, [createChallenge, scope, idType, targetId, updateChallenge]);
+  }, [
+    clearSolvedToken,
+    createChallenge,
+    scope,
+    idType,
+    targetId,
+    updateChallenge,
+  ]);
 
   const clearAfterSuccess = useCallback(() => {
     latestQueryId.current += 1;
     setRequired(false);
     updateChallenge(null);
-    solvedMetaRef.current = null;
-    setCaptchaTokenState(undefined);
-  }, [updateChallenge]);
+    clearSolvedToken();
+  }, [clearSolvedToken, updateChallenge]);
 
   return {
     required,
@@ -251,6 +282,7 @@ export function useAdaptiveCaptcha({
 export type LoginCaptchaProps = {
   required: boolean;
   challenge: CaptchaChallenge | null;
+  isVerified?: boolean;
   resetKey?: number;
   onVerified: OnCaptchaVerified;
   requestFreshChallenge: () => Promise<CaptchaChallenge>;
@@ -271,16 +303,30 @@ const slideThresholdRatio = 0.6;
 export default function LoginCaptcha({
   required,
   challenge,
+  isVerified,
   resetKey = 0,
   onVerified,
   requestFreshChallenge,
   solveFn = solveCaptchaChallenge,
 }: LoginCaptchaProps) {
   const { t } = useTranslation("common");
-  const [status, setStatus] = useState<WidgetStatus>("idle");
+  const [status, setStatus] = useState<WidgetStatus>(
+    isVerified ? "verified" : "idle",
+  );
   const [solvedExpiresAt, setSolvedExpiresAt] = useState<number | null>(null);
   const [honeypot, setHoneypot] = useState("");
   const [dragOffsetPx, setDragOffsetPx] = useState(0);
+
+  const effectiveStatus: WidgetStatus =
+    isVerified !== undefined
+      ? status === "solving"
+        ? "solving"
+        : isVerified
+          ? "verified"
+          : status === "error"
+            ? "error"
+            : "idle"
+      : status;
 
   const trackRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{
@@ -317,7 +363,7 @@ export default function LoginCaptcha({
 
   const triggerVerify = useCallback(
     async (forceRefreshChallenge: boolean = false) => {
-      if (status === "solving") {
+      if (effectiveStatus === "solving") {
         return;
       }
       // Honeypot filled by automated form-filler bots.
@@ -366,13 +412,24 @@ export default function LoginCaptcha({
         onVerified(undefined);
       }
     },
-    [challenge, honeypot, onVerified, requestFreshChallenge, solveFn, status],
+    [
+      challenge,
+      effectiveStatus,
+      honeypot,
+      onVerified,
+      requestFreshChallenge,
+      solveFn,
+    ],
   );
 
-  // Automatically expire solved token in the UI before its server TTL elapses,
-  // driven by the solved challenge's own expiresAt rather than prop updates.
+  // Fallback TTL expiry for uncontrolled standalone <LoginCaptcha /> usage when
+  // `isVerified` is not managed by `useAdaptiveCaptcha`.
   useEffect(() => {
-    if (status !== "verified" || solvedExpiresAt === null) {
+    if (
+      isVerified !== undefined ||
+      status !== "verified" ||
+      solvedExpiresAt === null
+    ) {
       return;
     }
     const remainingMs = Math.max(0, solvedExpiresAt - Date.now() - 2000);
@@ -382,7 +439,7 @@ export default function LoginCaptcha({
       onVerified(undefined);
     }, remainingMs);
     return () => clearTimeout(timer);
-  }, [status, solvedExpiresAt, onVerified]);
+  }, [isVerified, status, solvedExpiresAt, onVerified]);
 
   if (!required) {
     return null;
@@ -392,7 +449,7 @@ export default function LoginCaptcha({
     if (ev.pointerType === "mouse" && ev.button !== 0) {
       return;
     }
-    if (status === "solving" || status === "verified") {
+    if (effectiveStatus === "solving" || effectiveStatus === "verified") {
       return;
     }
     const rawWidth = trackRef.current?.getBoundingClientRect().width ?? 0;
@@ -415,7 +472,7 @@ export default function LoginCaptcha({
 
   const handlePointerMove = (ev: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragStateRef.current;
-    if (!drag.active || status !== "idle") {
+    if (!drag.active || effectiveStatus !== "idle") {
       return;
     }
     const delta = ev.clientX - drag.startX;
@@ -439,8 +496,8 @@ export default function LoginCaptcha({
     setDragOffsetPx(0);
     // Low-friction fallback: any intentional tap or partial slide triggers PoW
     // verification rather than forcing pixel-accurate dragging.
-    if (status === "idle" || status === "error") {
-      void triggerVerify(status === "error");
+    if (effectiveStatus === "idle" || effectiveStatus === "error") {
+      void triggerVerify(effectiveStatus === "error");
     }
   };
 
@@ -453,9 +510,9 @@ export default function LoginCaptcha({
     if (ev.button !== 0) {
       return;
     }
-    if (status === "idle") {
+    if (effectiveStatus === "idle") {
       void triggerVerify(false);
-    } else if (status === "error") {
+    } else if (effectiveStatus === "error") {
       void triggerVerify(true);
     }
   };
@@ -463,9 +520,9 @@ export default function LoginCaptcha({
   const handleKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
     if (ev.key === "Enter" || ev.key === " ") {
       ev.preventDefault();
-      if (status === "idle") {
+      if (effectiveStatus === "idle") {
         void triggerVerify(false);
-      } else if (status === "error") {
+      } else if (effectiveStatus === "error") {
         void triggerVerify(true);
       }
     }
@@ -490,7 +547,7 @@ export default function LoginCaptcha({
         }}
       />
 
-      {status === "verified" ? (
+      {effectiveStatus === "verified" ? (
         <Flex
           w="full"
           h={`${trackHeightPx}px`}
@@ -520,7 +577,7 @@ export default function LoginCaptcha({
             }}
           />
         </Flex>
-      ) : status === "solving" ? (
+      ) : effectiveStatus === "solving" ? (
         <Flex
           w="full"
           h={`${trackHeightPx}px`}
@@ -557,10 +614,10 @@ export default function LoginCaptcha({
           cursor="pointer"
           borderWidth="1px"
           borderRadius="md"
-          borderColor={status === "error" ? "red.300" : "gray.200"}
-          bg={status === "error" ? "red.50" : "gray.50"}
+          borderColor={effectiveStatus === "error" ? "red.300" : "gray.200"}
+          bg={effectiveStatus === "error" ? "red.50" : "gray.50"}
           _hover={{
-            borderColor: status === "error" ? "red.400" : "blue.300",
+            borderColor: effectiveStatus === "error" ? "red.400" : "blue.300",
           }}
           style={{ touchAction: "pan-y" }}
           onClick={handleClick}
@@ -589,13 +646,13 @@ export default function LoginCaptcha({
             justify="center"
             borderRadius="sm"
             borderWidth="1px"
-            borderColor={status === "error" ? "red.300" : "gray.300"}
+            borderColor={effectiveStatus === "error" ? "red.300" : "gray.300"}
             bg="white"
             boxShadow="xs"
             zIndex={1}
             style={{ transform: `translateX(${dragOffsetPx}px)` }}
           >
-            {status === "error" ? (
+            {effectiveStatus === "error" ? (
               <WarningIcon color="red.500" boxSize={3.5} />
             ) : (
               <ArrowForwardIcon color="gray.600" boxSize={4} />
@@ -605,9 +662,9 @@ export default function LoginCaptcha({
           <Flex flex={1} justify="center" pr={4} zIndex={1}>
             <Text
               fontSize="sm"
-              color={status === "error" ? "red.600" : "gray.600"}
+              color={effectiveStatus === "error" ? "red.600" : "gray.600"}
             >
-              {status === "error" ? (
+              {effectiveStatus === "error" ? (
                 <T>安全验证加载失败，点击重试</T>
               ) : (
                 <T>点击或滑动完成安全验证</T>

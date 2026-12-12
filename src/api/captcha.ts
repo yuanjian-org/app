@@ -218,6 +218,86 @@ export async function clearTargetAuthFailures(
   });
 }
 
+export async function acquireOtpSendLocks(params: {
+  ip?: string;
+  idType: IdType;
+  id: string;
+  transaction: Transaction;
+}): Promise<void> {
+  const lockKeys = [...new Set(buildOtpSendKeys(params))].sort();
+  for (const key of lockKeys) {
+    await sequelize.query(
+      `SELECT pg_advisory_xact_lock(
+        hashtext('yuanjian-otp-send'),
+        hashtext(:key)
+      );`,
+      {
+        replacements: { key },
+        transaction: params.transaction,
+      },
+    );
+  }
+}
+
+export async function reservePasswordLockoutSlot(params: {
+  idType: IdType;
+  id: string;
+  captchaVerified: boolean;
+  nowMs?: number;
+}): Promise<{ attemptCount: number; lockedOut: boolean }> {
+  const lockoutKey = buildPasswordLockoutKey(params.idType, params.id);
+  if (!lockoutKey) {
+    return { attemptCount: 0, lockedOut: false };
+  }
+  const nowMs = params.nowMs ?? Date.now();
+  const now = new Date(nowMs);
+  const windowCutoff = new Date(nowMs - captchaWindowMs);
+  const allowIncrement = params.captchaVerified ? 1 : 0;
+
+  const [rows] = (await sequelize.query(
+    `
+    INSERT INTO "LoginAttempts" (
+      "key", "count", "windowStartedAt", "createdAt", "updatedAt"
+    )
+    VALUES (:key, 1, :now, :now, :now)
+    ON CONFLICT ("key") DO UPDATE
+    SET
+      "count" = CASE
+        WHEN "LoginAttempts"."windowStartedAt" <= :windowCutoff THEN 1
+        ELSE "LoginAttempts"."count" + 1
+      END,
+      "windowStartedAt" = CASE
+        WHEN "LoginAttempts"."windowStartedAt" <= :windowCutoff THEN :now
+        ELSE "LoginAttempts"."windowStartedAt"
+      END,
+      "updatedAt" = :now
+    WHERE
+      :allowIncrement = 1
+      OR "LoginAttempts"."windowStartedAt" <= :windowCutoff
+      OR "LoginAttempts"."count" < :authCaptchaThreshold
+    RETURNING "count";
+    `,
+    {
+      replacements: {
+        key: lockoutKey,
+        now,
+        windowCutoff,
+        allowIncrement,
+        authCaptchaThreshold,
+      },
+    },
+  )) as [Array<{ count: number }>, unknown];
+
+  if (rows.length === 0) {
+    throw generalBadRequestError(captchaRequiredMessage);
+  }
+  const attemptCount = Number(rows[0].count);
+  return {
+    attemptCount,
+    lockedOut: attemptCount > authAccountLockoutThreshold,
+  };
+}
+
 export async function getCaptchaRequirement(ctx: CaptchaCheckContext): Promise<{
   required: boolean;
   difficulty: number;
@@ -268,13 +348,17 @@ export async function getCaptchaRequirement(ctx: CaptchaCheckContext): Promise<{
     }
   }
 
+  const effectiveAuthCount =
+    ctx.scope === "auth"
+      ? Math.max(maxAuthCount, targetPasswordFailures)
+      : maxAuthCount;
   const required =
     ctx.scope === "otp-send"
       ? maxOtpCount >= otpSendCaptchaThreshold ||
         maxAuthCount >= authCaptchaThreshold
-      : maxAuthCount >= authCaptchaThreshold;
+      : effectiveAuthCount >= authCaptchaThreshold;
 
-  const peakCount = Math.max(maxAuthCount, maxOtpCount);
+  const peakCount = Math.max(effectiveAuthCount, maxOtpCount);
   const difficulty =
     peakCount >= captchaEscalationThreshold
       ? escalatedCaptchaDifficulty
@@ -400,16 +484,105 @@ export async function verifyAndConsumeCaptchaToken(
   }
 }
 
+function hasNonEmptyCaptchaToken(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
 export async function enforceCaptchaIfRequired(
   ctx: CaptchaCheckContext,
   captchaToken: unknown,
-): Promise<{ targetPasswordFailures: number }> {
+): Promise<{
+  captchaVerified: boolean;
+  targetPasswordFailures: number;
+}> {
   const requirement = await getCaptchaRequirement(ctx);
-  if (requirement.required) {
+  const shouldVerify =
+    requirement.required || hasNonEmptyCaptchaToken(captchaToken);
+  if (shouldVerify) {
     await verifyAndConsumeCaptchaToken(captchaToken, {
       minDifficulty: requirement.difficulty,
       nowMs: ctx.nowMs,
     });
   }
-  return { targetPasswordFailures: requirement.targetPasswordFailures };
+  return {
+    captchaVerified: shouldVerify,
+    targetPasswordFailures: requirement.targetPasswordFailures,
+  };
+}
+
+type UnverifiedQueueEntry = {
+  tail: Promise<void>;
+  activeCount: number;
+};
+
+const unverifiedAuthQueues = new Map<string, UnverifiedQueueEntry>();
+const maxUnverifiedQueueDepth = 4;
+
+/**
+ * Serializes concurrent unverified (zero-CAPTCHA) auth attempts per normalized
+ * IP and target identifier so a parallel burst from a clean IP cannot test
+ * multiple passwords or OTPs before the first failure activates CAPTCHA, while
+ * allowing legitimate concurrent users behind a shared NAT IP to succeed.
+ */
+export async function withUnverifiedAuthGate<T>(
+  params: {
+    ip?: string;
+    idType?: IdType;
+    id?: string;
+    captchaToken?: unknown;
+  },
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (hasNonEmptyCaptchaToken(params.captchaToken)) {
+    return await fn();
+  }
+  const lockKeys = [...new Set(buildAuthKeys(params))].sort();
+  if (lockKeys.length === 0) {
+    return await fn();
+  }
+
+  for (const key of lockKeys) {
+    const entry = unverifiedAuthQueues.get(key);
+    if (entry && entry.activeCount >= maxUnverifiedQueueDepth) {
+      throw generalBadRequestError(captchaRequiredMessage);
+    }
+  }
+
+  const releases: Array<() => void> = [];
+  const waits: Array<Promise<void>> = [];
+  for (const key of lockKeys) {
+    let entry = unverifiedAuthQueues.get(key);
+    if (!entry) {
+      entry = { tail: Promise.resolve(), activeCount: 0 };
+      unverifiedAuthQueues.set(key, entry);
+    }
+    const prevTail = entry.tail;
+    let releaseCurrent!: () => void;
+    const currentDone = new Promise<void>((resolve) => {
+      releaseCurrent = resolve;
+    });
+    entry.tail = prevTail.then(() => currentDone);
+    entry.activeCount += 1;
+    const targetEntry = entry;
+    waits.push(prevTail);
+    releases.push(() => {
+      targetEntry.activeCount -= 1;
+      if (
+        targetEntry.activeCount <= 0 &&
+        unverifiedAuthQueues.get(key) === targetEntry
+      ) {
+        unverifiedAuthQueues.delete(key);
+      }
+      releaseCurrent();
+    });
+  }
+
+  try {
+    await Promise.all(waits);
+    return await fn();
+  } finally {
+    for (let i = releases.length - 1; i >= 0; i--) {
+      releases[i]();
+    }
+  }
 }

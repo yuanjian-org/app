@@ -187,6 +187,8 @@ export function UstcStudentValidationModal({
       await update();
 
       toast.success(`验证成功。您现在可以享受专属功能了。`);
+    } catch {
+      await captcha.refreshStatus();
     } finally {
       setLoadingSubmit(false);
     }
@@ -217,6 +219,7 @@ export function UstcStudentValidationModal({
               <LoginCaptcha
                 required={captcha.required}
                 challenge={captcha.challenge}
+                isVerified={Boolean(captcha.captchaToken)}
                 resetKey={captcha.resetKey}
                 onVerified={captcha.setCaptchaToken}
                 requestFreshChallenge={captcha.requestFreshChallenge}
