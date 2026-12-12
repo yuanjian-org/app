@@ -47,6 +47,7 @@ describe("Auth Providers", function () {
         key: {
           [Op.in]: [
             "auth:id:email:non-existent@example.com",
+            "pwd-lockout:id:email:non-existent@example.com",
             ...cleanupAttemptKeys,
           ],
         },
@@ -127,6 +128,10 @@ describe("Auth Providers", function () {
           const hashedPassword = await hash(password, 10);
 
           const testEmailWrong = `${randomUUID()}@example.com`;
+          cleanupAttemptKeys.push(
+            `auth:id:email:${testEmailWrong}`,
+            `pwd-lockout:id:email:${testEmailWrong}`,
+          );
 
           await db.User.create(
             {
@@ -189,6 +194,10 @@ describe("Auth Providers", function () {
         const password = "mysecretpassword";
         const hashedPassword = await hash(password, 10);
         const testEmail = `${randomUUID()}@example.com`;
+        cleanupAttemptKeys.push(
+          `auth:id:email:${testEmail}`,
+          `pwd-lockout:id:email:${testEmail}`,
+        );
 
         await db.User.create(
           {
@@ -289,7 +298,10 @@ describe("Auth Providers", function () {
       const password = "mysecretpassword";
       const hashedPassword = await hash(password, 10);
       const testEmail = `${randomUUID()}@example.com`;
-      cleanupAttemptKeys.push(`auth:id:email:${testEmail}`);
+      cleanupAttemptKeys.push(
+        `auth:id:email:${testEmail}`,
+        `pwd-lockout:id:email:${testEmail}`,
+      );
 
       const user = await db.User.create({
         email: testEmail,
@@ -337,11 +349,62 @@ describe("Auth Providers", function () {
       }
     });
 
+    it("does not lock out password login after bogus OTP probes", async () => {
+      const password = "mysecretpassword";
+      const hashedPassword = await hash(password, 10);
+      const victimEmail = `${randomUUID()}@example.com`;
+      const attackerIp = `198.51.100.${Math.floor(Math.random() * 200) + 10}`;
+      cleanupAttemptKeys.push(
+        `auth:ip:${attackerIp}`,
+        `auth:id:email:${victimEmail}`,
+        `pwd-lockout:id:email:${victimEmail}`,
+      );
+
+      const victim = await db.User.create({
+        email: victimEmail,
+        name: "Victim Password User",
+        password: hashedPassword,
+        roles: [],
+      });
+
+      try {
+        for (let i = 0; i < 12; i++) {
+          try {
+            await checkAndDeleteIdTokenModule.checkAndDeleteIdToken(
+              "email",
+              victimEmail,
+              "000000",
+              { ip: attackerIp },
+            );
+          } catch {
+            // Expected invalid OTP error
+          }
+        }
+
+        // Victim logging in with password from their own clean IP succeeds
+        // without lockout or CAPTCHA friction.
+        const result = await idPasswordProvider.authorize!(
+          {
+            idType: "email",
+            id: victimEmail,
+            password,
+          },
+          {} as never,
+        );
+        expect(result?.id).to.equal(victim.id);
+      } finally {
+        await db.User.destroy({ where: { id: victim.id } });
+      }
+    });
+
     it("requires CAPTCHA after 1 failure and burns token once", async () => {
       const password = "mysecretpassword";
       const hashedPassword = await hash(password, 10);
       const testEmail = `${randomUUID()}@example.com`;
-      cleanupAttemptKeys.push(`auth:id:email:${testEmail}`);
+      cleanupAttemptKeys.push(
+        `auth:id:email:${testEmail}`,
+        `pwd-lockout:id:email:${testEmail}`,
+      );
 
       const user = await db.User.create({
         email: testEmail,
@@ -452,7 +515,10 @@ describe("Auth Providers", function () {
       ) as CredentialsConfig<Record<string, never>>;
 
       const firstSprayed = `sprayed-0-${randomUUID()}@example.com`;
-      cleanupAttemptKeys.push(`auth:id:email:${firstSprayed}`);
+      cleanupAttemptKeys.push(
+        `auth:id:email:${firstSprayed}`,
+        `pwd-lockout:id:email:${firstSprayed}`,
+      );
       const res = await reqAwarePasswordProvider.authorize!(
         {
           idType: "email",
@@ -463,8 +529,22 @@ describe("Auth Providers", function () {
       );
       expect(res).to.equal(null);
 
+      // Oversized 5KB id returns null cleanly without throwing B-tree SQL error
+      const hugeRes = await reqAwarePasswordProvider.authorize!(
+        {
+          idType: "email",
+          id: `${"z".repeat(5000)}@example.com`,
+          password: "wrongpassword",
+        },
+        {} as never,
+      );
+      expect(hugeRes).to.equal(null);
+
       const secondSprayed = `sprayed-1-${randomUUID()}@example.com`;
-      cleanupAttemptKeys.push(`auth:id:email:${secondSprayed}`);
+      cleanupAttemptKeys.push(
+        `auth:id:email:${secondSprayed}`,
+        `pwd-lockout:id:email:${secondSprayed}`,
+      );
       let ipCaptchaErr: Error | undefined;
       try {
         await reqAwarePasswordProvider.authorize!(

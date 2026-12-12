@@ -25,6 +25,9 @@ import { accountPageTitle } from "pages/accounts/[userId]";
 import { useSession } from "next-auth/react";
 import ContactCustomerService from "./ContactCustomerService";
 import { tokenMinSendIntervalInSeconds, tokenLength } from "shared/token";
+import { isValidEmail } from "shared/strings/isValidEmail";
+import { isCaptchaErrorMessage } from "shared/captcha";
+import LoginCaptcha, { useAdaptiveCaptcha } from "./LoginCaptcha";
 import T from "components/T";
 import { useTranslation } from "next-i18next/pages";
 
@@ -116,16 +119,36 @@ export function UstcStudentValidationModal({
 
   const domain = "@mail.ustc.edu.cn";
   const email = emailPrefix.trim() + domain;
-  const isEmailPrefixValid = emailPrefix.trim().length > 0;
+  const isEmailPrefixValid =
+    emailPrefix.trim().length > 0 && isValidEmail(email);
   const isInputValid =
     isEmailPrefixValid && token.trim().length === tokenLength;
   const buttonWidth = "120px";
 
+  const captcha = useAdaptiveCaptcha({
+    scope: "otp-send",
+    idType: "email",
+    id: email,
+    isIdValid: isEmailPrefixValid,
+    enabled: countdown === 0,
+  });
+
+  const showSendCaptcha = countdown === 0 && captcha.required;
+  const canSendToken =
+    isEmailPrefixValid &&
+    countdown === 0 &&
+    (!showSendCaptcha || Boolean(captcha.captchaToken));
+
   const sendToken = async () => {
     setLoadingToken(true);
     try {
-      await trpc.idTokens.send.mutate({ idType: "email", id: email });
+      await trpc.idTokens.send.mutate({
+        idType: "email",
+        id: email,
+        ...(captcha.captchaToken ? { captchaToken: captcha.captchaToken } : {}),
+      });
       toast.success("验证码已发送，请注意查收。");
+      captcha.clearAfterSuccess();
 
       setCountdown(tokenMinSendIntervalInSeconds);
 
@@ -138,6 +161,13 @@ export function UstcStudentValidationModal({
           return prev - 1;
         });
       }, 1000);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : undefined;
+      if (isCaptchaErrorMessage(errMsg)) {
+        await captcha.forceRequire();
+      } else {
+        await captcha.refreshStatus();
+      }
     } finally {
       setLoadingToken(false);
     }
@@ -183,6 +213,16 @@ export function UstcStudentValidationModal({
               </InputGroup>
             </FormControl>
 
+            {showSendCaptcha && (
+              <LoginCaptcha
+                required={captcha.required}
+                challenge={captcha.challenge}
+                resetKey={captcha.resetKey}
+                onVerified={captcha.setCaptchaToken}
+                requestFreshChallenge={captcha.requestFreshChallenge}
+              />
+            )}
+
             <FormControl>
               <InputGroup>
                 <Input
@@ -195,7 +235,7 @@ export function UstcStudentValidationModal({
                 <InputRightElement w={buttonWidth}>
                   <Button
                     w={buttonWidth}
-                    isDisabled={!isEmailPrefixValid || countdown > 0}
+                    isDisabled={!canSendToken}
                     onClick={sendToken}
                     isLoading={loadingToken}
                   >

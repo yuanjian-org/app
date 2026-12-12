@@ -5,7 +5,13 @@ import { tokenMaxAgeInMins } from "../shared/token";
 import moment from "moment";
 import { IdType } from "../shared/IdType";
 import crypto from "crypto";
-import { clearTargetAuthFailures, recordAuthFailure } from "./captcha";
+import {
+  clearTargetAuthFailures,
+  maxTargetIdLength,
+  recordAuthFailure,
+} from "./captcha";
+
+const maxOtpInputLength = 64;
 
 export async function checkAndDeleteIdToken(
   idType: IdType,
@@ -13,17 +19,25 @@ export async function checkAndDeleteIdToken(
   token: string,
   options?: { ip?: string },
 ) {
-  // Defensively validate runtime types before querying Sequelize so non-string
-  // values (e.g., arrays compiled to `IN (...)`) cannot match unintended rows.
+  const cleanIp =
+    typeof options?.ip === "string" && options.ip.trim().length > 0
+      ? options.ip.trim()
+      : undefined;
+
+  // Defensively validate runtime types and lengths before querying Sequelize so
+  // non-string values (e.g., arrays compiled to `IN (...)`) or oversized inputs
+  // cannot match unintended rows or overflow index keys.
   if (
     (idType !== "phone" && idType !== "email") ||
     typeof id !== "string" ||
     id.length === 0 ||
+    id.length > maxTargetIdLength ||
     typeof token !== "string" ||
-    token.length === 0
+    token.length === 0 ||
+    token.length > maxOtpInputLength
   ) {
-    if (typeof options?.ip === "string" && options.ip.trim().length > 0) {
-      await recordAuthFailure({ ip: options.ip });
+    if (cleanIp) {
+      await recordAuthFailure({ ip: cleanIp });
     }
     const idText = idType === "phone" ? "手机" : "邮箱";
     throw generalBadRequestError(`${idText}验证码错误。`);
@@ -44,13 +58,20 @@ export async function checkAndDeleteIdToken(
 
     const idText = idType === "phone" ? "手机" : "邮箱";
     if (!dbToken) {
-      await recordAuthFailure({ ip: options?.ip, idType, id, transaction });
+      // When no OTP was ever requested for `id` and caller IP is known,
+      // attribute the probe strictly to the caller IP so an attacker cannot
+      // force CAPTCHA onto uninvolved victim identifiers at zero cost.
+      if (cleanIp) {
+        await recordAuthFailure({ ip: cleanIp, transaction });
+      } else {
+        await recordAuthFailure({ idType, id, transaction });
+      }
       return generalBadRequestError(`${idText}验证码错误。`);
     }
 
     if (moment().diff(dbToken.createdAt, "minutes") > tokenMaxAgeInMins) {
       await dbToken.destroy({ transaction });
-      await recordAuthFailure({ ip: options?.ip, idType, id, transaction });
+      await recordAuthFailure({ ip: cleanIp, idType, id, transaction });
       return generalBadRequestError(`${idText}验证码已过期，请重新验证。`);
     }
 
@@ -58,7 +79,7 @@ export async function checkAndDeleteIdToken(
     // row in the database (rather than deleting it on the 5th failure) ensures
     // `sendImpl`'s rate limit is not reset by brute-force guesses.
     if (dbToken.failedAttempts >= 5) {
-      await recordAuthFailure({ ip: options?.ip, idType, id, transaction });
+      await recordAuthFailure({ ip: cleanIp, idType, id, transaction });
       return generalBadRequestError(
         `${idText}验证码错误次数过多。请重新获取验证码。`,
       );
@@ -76,7 +97,7 @@ export async function checkAndDeleteIdToken(
       // failures without deleting the row so send rate limiting stays enforced.
       const failedAttempts = dbToken.failedAttempts + 1;
       await dbToken.update({ failedAttempts }, { transaction });
-      await recordAuthFailure({ ip: options?.ip, idType, id, transaction });
+      await recordAuthFailure({ ip: cleanIp, idType, id, transaction });
       if (failedAttempts >= 5) {
         return generalBadRequestError(
           `${idText}验证码错误次数过多。请重新获取验证码。`,

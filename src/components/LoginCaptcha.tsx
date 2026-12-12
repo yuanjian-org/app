@@ -28,26 +28,43 @@ export type AdaptiveCaptchaController = {
   clearAfterSuccess: () => void;
 };
 
+const defaultQueryStatus: typeof trpc.captcha.getStatus.query = (input) =>
+  trpc.captcha.getStatus.query(input);
+
+const defaultCreateChallenge: typeof trpc.captcha.createChallenge.mutate = (
+  input,
+) => trpc.captcha.createChallenge.mutate(input);
+
 export function useAdaptiveCaptcha({
   scope,
   idType,
   id,
   isIdValid,
   enabled = true,
+  queryStatus = defaultQueryStatus,
+  createChallenge = defaultCreateChallenge,
 }: {
   scope: CaptchaScope;
   idType: IdType;
   id: string;
   isIdValid: boolean;
   enabled?: boolean;
+  queryStatus?: typeof trpc.captcha.getStatus.query;
+  createChallenge?: typeof trpc.captcha.createChallenge.mutate;
 }): AdaptiveCaptchaController {
   const [required, setRequired] = useState(false);
   const [challenge, setChallenge] = useState<CaptchaChallenge | null>(null);
   const [captchaToken, setCaptchaToken] = useState<string | undefined>();
   const [resetKey, setResetKey] = useState(0);
 
+  const challengeRef = useRef<CaptchaChallenge | null>(null);
   const latestQueryId = useRef(0);
   const targetId = isIdValid ? id.trim() : null;
+
+  const updateChallenge = useCallback((next: CaptchaChallenge | null) => {
+    challengeRef.current = next;
+    setChallenge(next);
+  }, []);
 
   const fetchStatus = useCallback(
     async (forceResetToken: boolean) => {
@@ -56,7 +73,7 @@ export function useAdaptiveCaptcha({
         setCaptchaToken(undefined);
       }
       try {
-        const status = await trpc.captcha.getStatus.query({
+        const status = await queryStatus({
           scope,
           idType,
           id: targetId,
@@ -66,20 +83,32 @@ export function useAdaptiveCaptcha({
         }
         setRequired(status.required);
         if (!status.required) {
-          setChallenge(null);
+          updateChallenge(null);
           setCaptchaToken(undefined);
-        } else if (forceResetToken) {
-          setChallenge(status.challenge);
-          setResetKey((k) => k + 1);
-        } else {
-          setChallenge((prev) => prev ?? status.challenge);
+          return;
+        }
+
+        const prev = challengeRef.current;
+        const shouldReplaceChallenge =
+          forceResetToken ||
+          !prev ||
+          Date.now() >= prev.expiresAt - 5000 ||
+          (status.challenge !== null &&
+            status.challenge.difficulty > prev.difficulty);
+
+        if (shouldReplaceChallenge) {
+          updateChallenge(status.challenge);
+          if (forceResetToken || prev !== null) {
+            setCaptchaToken(undefined);
+            setResetKey((k) => k + 1);
+          }
         }
       } catch {
         // Ignore transient network lookup errors on passive status checks;
         // server-side enforcement remains authoritative.
       }
     },
-    [scope, idType, targetId],
+    [queryStatus, scope, idType, targetId, updateChallenge],
   );
 
   useEffect(() => {
@@ -94,41 +123,52 @@ export function useAdaptiveCaptcha({
 
   const requestFreshChallenge =
     useCallback(async (): Promise<CaptchaChallenge> => {
+      const reqId = ++latestQueryId.current;
       setCaptchaToken(undefined);
-      const next = await trpc.captcha.createChallenge.mutate({
+      const next = await createChallenge({
         scope,
         idType,
         id: targetId,
       });
-      setChallenge(next);
+      if (reqId === latestQueryId.current) {
+        updateChallenge(next);
+      }
       return next;
-    }, [scope, idType, targetId]);
+    }, [createChallenge, scope, idType, targetId, updateChallenge]);
 
   const refreshStatus = useCallback(async () => {
     await fetchStatus(true);
   }, [fetchStatus]);
 
   const forceRequire = useCallback(async () => {
+    const reqId = ++latestQueryId.current;
     setRequired(true);
     setCaptchaToken(undefined);
     try {
-      const next = await trpc.captcha.createChallenge.mutate({
+      const next = await createChallenge({
         scope,
         idType,
         id: targetId,
       });
-      setChallenge(next);
+      if (reqId !== latestQueryId.current) {
+        return;
+      }
+      updateChallenge(next);
     } catch {
-      setChallenge(null);
+      if (reqId !== latestQueryId.current) {
+        return;
+      }
+      updateChallenge(null);
     }
     setResetKey((k) => k + 1);
-  }, [scope, idType, targetId]);
+  }, [createChallenge, scope, idType, targetId, updateChallenge]);
 
   const clearAfterSuccess = useCallback(() => {
+    latestQueryId.current += 1;
     setRequired(false);
-    setChallenge(null);
+    updateChallenge(null);
     setCaptchaToken(undefined);
-  }, []);
+  }, [updateChallenge]);
 
   return {
     required,
@@ -190,12 +230,16 @@ export default function LoginCaptcha({
   });
   const abortSolveRef = useRef(false);
   const activeRunIdRef = useRef(0);
+  const prevResetKeyRef = useRef(resetKey);
 
   useEffect(() => {
-    abortSolveRef.current = true;
-    activeRunIdRef.current += 1;
-    setStatus("idle");
-    setDragOffsetPx(0);
+    if (!required || prevResetKeyRef.current !== resetKey) {
+      prevResetKeyRef.current = resetKey;
+      abortSolveRef.current = true;
+      activeRunIdRef.current += 1;
+      setStatus("idle");
+      setDragOffsetPx(0);
+    }
   }, [resetKey, required]);
 
   useEffect(() => {
@@ -273,10 +317,14 @@ export default function LoginCaptcha({
   }
 
   const handlePointerDown = (ev: React.PointerEvent<HTMLDivElement>) => {
+    if (ev.pointerType === "mouse" && ev.button !== 0) {
+      return;
+    }
     if (status === "solving" || status === "verified") {
       return;
     }
-    const trackWidth = trackRef.current?.getBoundingClientRect().width ?? 300;
+    const rawWidth = trackRef.current?.getBoundingClientRect().width ?? 0;
+    const trackWidth = rawWidth > 0 ? rawWidth : 300;
     const maxOffset = Math.max(40, trackWidth - thumbWidthPx - 8);
     dragStateRef.current = {
       active: true,
@@ -324,7 +372,15 @@ export default function LoginCaptcha({
     }
   };
 
-  const handleClick = () => {
+  const handlePointerCancel = () => {
+    dragStateRef.current.active = false;
+    setDragOffsetPx(0);
+  };
+
+  const handleClick = (ev: React.MouseEvent<HTMLDivElement>) => {
+    if (ev.button !== 0) {
+      return;
+    }
     if (status === "idle") {
       void triggerVerify(false);
     } else if (status === "error") {
@@ -434,11 +490,13 @@ export default function LoginCaptcha({
           _hover={{
             borderColor: status === "error" ? "red.400" : "blue.300",
           }}
+          style={{ touchAction: "pan-y" }}
           onClick={handleClick}
           onKeyDown={handleKeyDown}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
         >
           {dragOffsetPx > 0 && (
             <Box

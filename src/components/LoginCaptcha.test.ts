@@ -132,6 +132,124 @@ describe("LoginCaptcha component", () => {
     );
   });
 
+  it("ignores secondary mouse buttons and resets on pointercancel", () => {
+    const tokens: Array<string | undefined> = [];
+
+    const { getByTestId, queryByTestId } = rtl.render(
+      React.createElement(
+        chakra.ChakraProvider,
+        null,
+        React.createElement(mod.default, {
+          required: true,
+          challenge: sampleChallenge,
+          onVerified: (tok) => {
+            tokens.push(tok);
+          },
+          requestFreshChallenge: () => Promise.resolve(sampleChallenge),
+        }),
+      ),
+    );
+
+    const trigger = getByTestId("login-captcha-trigger");
+    rtl.fireEvent.click(trigger, { button: 2 });
+    rtl.fireEvent.pointerDown(trigger, {
+      pointerType: "mouse",
+      button: 2,
+      clientX: 10,
+    });
+    expect(tokens).to.deep.equal([]);
+
+    rtl.fireEvent.pointerDown(trigger, {
+      pointerType: "touch",
+      button: 0,
+      clientX: 10,
+    });
+    rtl.fireEvent.pointerMove(trigger, { clientX: 50 });
+    rtl.fireEvent.pointerCancel(trigger);
+
+    expect(queryByTestId("login-captcha-verified")).to.equal(null);
+    expect(tokens).to.deep.equal([]);
+  });
+
+  it("upgrades preloaded challenge when id escalates difficulty", async () => {
+    const lowChallenge: CaptchaChallenge = {
+      ...sampleChallenge,
+      challengeToken: "low.sig",
+      difficulty: 6,
+    };
+    const highChallenge: CaptchaChallenge = {
+      ...sampleChallenge,
+      challengeToken: "high.sig",
+      difficulty: 9,
+    };
+
+    const queryStatus = ({ id }: { id: string | null }) => {
+      if (!id) {
+        return Promise.resolve({ required: true, challenge: lowChallenge });
+      }
+      return Promise.resolve({ required: true, challenge: highChallenge });
+    };
+
+    function HookHarness() {
+      const [email, setEmail] = React.useState("");
+      const captcha = mod.useAdaptiveCaptcha({
+        scope: "auth",
+        idType: "email",
+        id: email,
+        isIdValid: email.includes("@"),
+        queryStatus,
+      });
+      return React.createElement(
+        chakra.ChakraProvider,
+        null,
+        React.createElement("input", {
+          "aria-label": "email",
+          value: email,
+          onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+            setEmail(e.target.value),
+        }),
+        React.createElement(
+          "div",
+          { "data-testid": "token-state" },
+          captcha.captchaToken ?? "none",
+        ),
+        React.createElement(mod.default, {
+          required: captcha.required,
+          challenge: captcha.challenge,
+          resetKey: captcha.resetKey,
+          onVerified: captcha.setCaptchaToken,
+          requestFreshChallenge: captcha.requestFreshChallenge,
+        }),
+      );
+    }
+
+    const { findByTestId, getByLabelText, getByTestId } = rtl.render(
+      React.createElement(HookHarness),
+    );
+
+    const trigger = await findByTestId("login-captcha-trigger");
+    rtl.fireEvent.click(trigger);
+    await findByTestId("login-captcha-verified");
+    expect(
+      getByTestId("token-state").textContent?.startsWith("low.sig."),
+    ).to.equal(true);
+
+    // Entering an escalated target email must invalidate the solved low token
+    // and reset the widget with the higher-difficulty challenge.
+    rtl.fireEvent.change(getByLabelText("email"), {
+      target: { value: "escalated@example.com" },
+    });
+
+    const resetTrigger = await findByTestId("login-captcha-trigger");
+    expect(getByTestId("token-state").textContent).to.equal("none");
+
+    rtl.fireEvent.click(resetTrigger);
+    await findByTestId("login-captcha-verified");
+    expect(
+      getByTestId("token-state").textContent?.startsWith("high.sig."),
+    ).to.equal(true);
+  });
+
   it("blocks verification when the honeypot field is filled", async () => {
     const tokens: Array<string | undefined> = [];
 

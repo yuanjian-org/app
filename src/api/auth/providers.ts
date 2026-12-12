@@ -17,7 +17,9 @@ import {
   authAccountLockoutThreshold,
   clearTargetAuthFailures,
   enforceCaptchaIfRequired,
+  maxTargetIdLength,
   recordAuthFailure,
+  recordPasswordFailure,
 } from "../captcha";
 
 // Precomputed bcrypt hash (cost 10) used when a user does not exist or has no
@@ -25,12 +27,20 @@ import {
 const dummyPasswordHash =
   "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
 
+const maxPasswordInputLength = 1024;
+const maxOtpInputLength = 64;
+
 function isValidIdType(value: unknown): value is IdType {
   return value === "phone" || value === "email";
 }
 
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0;
+function isBoundedNonEmptyString(
+  value: unknown,
+  maxLen: number,
+): value is string {
+  return (
+    typeof value === "string" && value.length > 0 && value.length <= maxLen
+  );
 }
 
 export function getProviders(
@@ -46,27 +56,30 @@ export function getProviders(
 
       async authorize(credentials, internalReq) {
         // NextAuth forwards raw req.body (which can contain JSON arrays/objects
-        // or repeated form parameters). Strictly validate runtime types before
-        // passing values into Sequelize `where` clauses or lockout keys.
+        // or repeated form parameters). Strictly validate runtime types and
+        // bounds before passing values into Sequelize or lockout keys.
         const raw = credentials as Record<string, unknown> | undefined;
         const idType = raw?.idType;
         const id = raw?.id;
         const password = raw?.password;
         const captchaToken =
           typeof raw?.captchaToken === "string" ? raw.captchaToken : undefined;
-        if (
-          !isValidIdType(idType) ||
-          !isNonEmptyString(id) ||
-          !isNonEmptyString(password)
-        ) {
-          return null;
-        }
-
         const clientIp =
           resolveClientIp(outerReq) ??
           resolveClientIp(internalReq as RequestWithIpInfo | undefined);
 
-        const { targetAuthFailures } = await enforceCaptchaIfRequired(
+        if (
+          !isValidIdType(idType) ||
+          !isBoundedNonEmptyString(id, maxTargetIdLength) ||
+          !isBoundedNonEmptyString(password, maxPasswordInputLength)
+        ) {
+          if (clientIp) {
+            await recordAuthFailure({ ip: clientIp });
+          }
+          return null;
+        }
+
+        const { targetPasswordFailures } = await enforceCaptchaIfRequired(
           { scope: "auth", ip: clientIp, idType, id },
           captchaToken,
         );
@@ -74,12 +87,12 @@ export function getProviders(
         const idField = idType === "phone" ? "phone" : "email";
         const rateLimitKey = `${idField}:${id}`;
 
-        if (targetAuthFailures >= authAccountLockoutThreshold) {
+        if (targetPasswordFailures >= authAccountLockoutThreshold) {
           console.error(
             `Password login locked out after ${authAccountLockoutThreshold} ` +
               `failed attempts for ${rateLimitKey}`,
           );
-          await recordAuthFailure({ ip: clientIp, idType, id });
+          await recordPasswordFailure({ ip: clientIp, idType, id });
           await compare(password, dummyPasswordHash);
           return null;
         }
@@ -99,8 +112,8 @@ export function getProviders(
         const match = await compare(password, targetHash);
 
         if (!canUsePassword || !match) {
-          await recordAuthFailure({ ip: clientIp, idType, id });
-          if (targetAuthFailures + 1 >= authAccountLockoutThreshold) {
+          await recordPasswordFailure({ ip: clientIp, idType, id });
+          if (targetPasswordFailures + 1 >= authAccountLockoutThreshold) {
             console.error(
               `Password login reached ${authAccountLockoutThreshold} ` +
                 `failed attempts for ${rateLimitKey}`,
@@ -122,25 +135,28 @@ export function getProviders(
       credentials: {},
 
       async authorize(credentials, internalReq) {
-        // Strictly validate runtime types to prevent Sequelize from compiling
-        // array values into `IN (...)` queries across different users/tokens.
+        // Strictly validate runtime types and bounds to prevent Sequelize from
+        // compiling arrays into `IN (...)` or overflowing index keys.
         const raw = credentials as Record<string, unknown> | undefined;
         const idType = raw?.idType;
         const id = raw?.id;
         const token = raw?.token;
         const captchaToken =
           typeof raw?.captchaToken === "string" ? raw.captchaToken : undefined;
-        if (
-          !isValidIdType(idType) ||
-          !isNonEmptyString(id) ||
-          !isNonEmptyString(token)
-        ) {
-          return null;
-        }
-
         const clientIp =
           resolveClientIp(outerReq) ??
           resolveClientIp(internalReq as RequestWithIpInfo | undefined);
+
+        if (
+          !isValidIdType(idType) ||
+          !isBoundedNonEmptyString(id, maxTargetIdLength) ||
+          !isBoundedNonEmptyString(token, maxOtpInputLength)
+        ) {
+          if (clientIp) {
+            await recordAuthFailure({ ip: clientIp });
+          }
+          return null;
+        }
 
         await enforceCaptchaIfRequired(
           { scope: "auth", ip: clientIp, idType, id },

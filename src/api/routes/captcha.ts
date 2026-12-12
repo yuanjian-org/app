@@ -7,12 +7,16 @@ import {
   zCaptchaScope,
   zCaptchaStatus,
 } from "../../shared/captcha";
-import { createCaptchaChallenge, getCaptchaRequirement } from "../captcha";
+import {
+  createCaptchaChallenge,
+  getCaptchaRequirement,
+  maxTargetIdLength,
+} from "../captcha";
 
 const zCaptchaRouteInput = z.object({
   scope: zCaptchaScope,
   idType: zIdType.nullable(),
-  id: z.string().nullable(),
+  id: z.string().max(maxTargetIdLength).nullable(),
 });
 
 const getStatus = procedure

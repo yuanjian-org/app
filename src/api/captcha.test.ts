@@ -15,6 +15,7 @@ import {
   getCaptchaRequirement,
   recordAuthFailure,
   recordOtpSendAttempt,
+  recordPasswordFailure,
   verifyAndConsumeCaptchaToken,
 } from "./captcha";
 import {
@@ -47,7 +48,11 @@ describe("api/captcha", function () {
     const email = `Captcha-Test-${randomUUID()}@Example.com`;
     const normalizedEmail = email.toLowerCase();
     const ip = `203.0.113.${Math.floor(Math.random() * 200) + 10}`;
-    createdKeys.push(`auth:ip:${ip}`, `auth:id:email:${normalizedEmail}`);
+    createdKeys.push(
+      `auth:ip:${ip}`,
+      `auth:id:email:${normalizedEmail}`,
+      `pwd-lockout:id:email:${normalizedEmail}`,
+    );
 
     const initial = await getCaptchaRequirement({
       scope: "auth",
@@ -55,10 +60,10 @@ describe("api/captcha", function () {
       id: normalizedEmail,
     });
     expect(initial.required).to.equal(false);
-    expect(initial.targetAuthFailures).to.equal(0);
+    expect(initial.targetPasswordFailures).to.equal(0);
 
-    // 1st failure triggers base PoW CAPTCHA immediately.
-    await recordAuthFailure({ ip, idType: "email", id: email });
+    // 1st password failure triggers base PoW CAPTCHA and increments lockout.
+    await recordPasswordFailure({ ip, idType: "email", id: email });
     const afterFirst = await getCaptchaRequirement({
       scope: "auth",
       idType: "email",
@@ -66,9 +71,9 @@ describe("api/captcha", function () {
     });
     expect(afterFirst.required).to.equal(true);
     expect(afterFirst.difficulty).to.equal(baseCaptchaDifficulty);
-    expect(afterFirst.targetAuthFailures).to.equal(1);
+    expect(afterFirst.targetPasswordFailures).to.equal(1);
 
-    // 2nd failure remains at base PoW difficulty.
+    // Non-password OTP failure increments auth count without password lockout.
     await recordAuthFailure({ ip, idType: "email", id: normalizedEmail });
     const afterSecond = await getCaptchaRequirement({
       scope: "auth",
@@ -77,7 +82,7 @@ describe("api/captcha", function () {
     });
     expect(afterSecond.required).to.equal(true);
     expect(afterSecond.difficulty).to.equal(baseCaptchaDifficulty);
-    expect(afterSecond.targetAuthFailures).to.equal(2);
+    expect(afterSecond.targetPasswordFailures).to.equal(1);
 
     // IP alone also triggers CAPTCHA for a completely different target ID
     // (credential stuffing protection).
@@ -88,10 +93,10 @@ describe("api/captcha", function () {
       id: `other-${randomUUID()}@example.com`,
     });
     expect(otherAccountReq.required).to.equal(true);
-    expect(otherAccountReq.targetAuthFailures).to.equal(0);
+    expect(otherAccountReq.targetPasswordFailures).to.equal(0);
 
     // 3rd failure escalates to harder PoW difficulty.
-    await recordAuthFailure({ ip, idType: "email", id: normalizedEmail });
+    await recordPasswordFailure({ ip, idType: "email", id: normalizedEmail });
     const escalated = await getCaptchaRequirement({
       scope: "auth",
       ip,
@@ -100,24 +105,29 @@ describe("api/captcha", function () {
     });
     expect(escalated.required).to.equal(true);
     expect(escalated.difficulty).to.equal(escalatedCaptchaDifficulty);
-    expect(escalated.targetAuthFailures).to.equal(3);
+    expect(escalated.targetPasswordFailures).to.equal(2);
   });
 
-  it("clears target account failures without resetting IP", async () => {
+  it("clears target failures and lockout without resetting IP", async () => {
     const email = `target-${randomUUID()}@example.com`;
     const ip = `198.51.100.${Math.floor(Math.random() * 200) + 10}`;
-    createdKeys.push(`auth:ip:${ip}`, `auth:id:email:${email}`);
+    createdKeys.push(
+      `auth:ip:${ip}`,
+      `auth:id:email:${email}`,
+      `pwd-lockout:id:email:${email}`,
+    );
 
-    await recordAuthFailure({ ip, idType: "email", id: email });
+    await recordPasswordFailure({ ip, idType: "email", id: email });
     await clearTargetAuthFailures("email", email);
 
-    // Target account from a clean IP no longer requires CAPTCHA.
+    // Target account from a clean IP has both CAPTCHA and lockout cleared.
     const cleanIpReq = await getCaptchaRequirement({
       scope: "auth",
       idType: "email",
       id: email,
     });
     expect(cleanIpReq.required).to.equal(false);
+    expect(cleanIpReq.targetPasswordFailures).to.equal(0);
 
     // Same IP targeting another account still requires CAPTCHA.
     const sameIpReq = await getCaptchaRequirement({
@@ -129,13 +139,29 @@ describe("api/captcha", function () {
     expect(sameIpReq.required).to.equal(true);
   });
 
+  it("ignores oversized target IDs without overflowing DB index", async () => {
+    const hugeId = `${"a".repeat(5000)}@example.com`;
+    const ip = `198.51.100.${Math.floor(Math.random() * 200) + 10}`;
+    createdKeys.push(`auth:ip:${ip}`);
+
+    await recordPasswordFailure({ ip, idType: "email", id: hugeId });
+    const req = await getCaptchaRequirement({
+      scope: "auth",
+      ip,
+      idType: "email",
+      id: hugeId,
+    });
+    expect(req.required).to.equal(true);
+    expect(req.targetPasswordFailures).to.equal(0);
+  });
+
   it("expires failure window and resets counter", async () => {
     const email = `window-${randomUUID()}@example.com`;
-    createdKeys.push(`auth:id:email:${email}`);
+    createdKeys.push(`auth:id:email:${email}`, `pwd-lockout:id:email:${email}`);
     const t0 = Date.now() - captchaWindowMs - 1000;
 
     for (let i = 0; i < 4; i++) {
-      await recordAuthFailure({ idType: "email", id: email, nowMs: t0 });
+      await recordPasswordFailure({ idType: "email", id: email, nowMs: t0 });
     }
 
     const afterExpiry = await getCaptchaRequirement({
@@ -144,10 +170,10 @@ describe("api/captcha", function () {
       id: email,
     });
     expect(afterExpiry.required).to.equal(false);
-    expect(afterExpiry.targetAuthFailures).to.equal(0);
+    expect(afterExpiry.targetPasswordFailures).to.equal(0);
 
     // First failure in a new window resets count to 1 (base PoW, not 5).
-    await recordAuthFailure({ idType: "email", id: email });
+    await recordPasswordFailure({ idType: "email", id: email });
     const firstInNewWindow = await getCaptchaRequirement({
       scope: "auth",
       idType: "email",
@@ -155,7 +181,7 @@ describe("api/captcha", function () {
     });
     expect(firstInNewWindow.required).to.equal(true);
     expect(firstInNewWindow.difficulty).to.equal(baseCaptchaDifficulty);
-    expect(firstInNewWindow.targetAuthFailures).to.equal(1);
+    expect(firstInNewWindow.targetPasswordFailures).to.equal(1);
   });
 
   it("requires otp-send CAPTCHA after 2 OTP sends", async () => {

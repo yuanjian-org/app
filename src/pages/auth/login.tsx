@@ -317,9 +317,10 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
         password,
         ...(captcha.captchaToken ? { captchaToken: captcha.captchaToken } : {}),
       });
-      captcha.clearAfterSuccess();
+      setId(resetState.id);
       setReset(false);
       setPassword("");
+      await captcha.refreshStatus();
       toast.success("密码重置成功，请使用新密码登录。");
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : undefined;

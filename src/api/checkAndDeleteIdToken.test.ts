@@ -403,4 +403,46 @@ describe("checkAndDeleteIdToken", () => {
       await db.LoginAttempt.destroy({ where: { key: `auth:ip:${testIp}` } });
     }
   });
+
+  it("attributes missing-token and huge probes strictly to IP", async () => {
+    const attackerIp = "198.51.100.88";
+    const hugeEmail = `${"x".repeat(5000)}@example.com`;
+
+    try {
+      // Probing an email with no active IdToken must flag attackerIp without
+      // dirtying the uninvolved victim's auth:id key.
+      try {
+        await checkAndDeleteIdToken("email", testEmail, "000000", {
+          ip: attackerIp,
+        });
+        expect.fail("Expected missing token probe to fail");
+      } catch (err) {
+        expect((err as Error).message).to.equal("邮箱验证码错误。");
+      }
+
+      const victimAttempt = await db.LoginAttempt.findOne({
+        where: { key: `auth:id:email:${testEmail}` },
+      });
+      expect(victimAttempt).to.equal(null);
+
+      // Oversized ID must fail safely and still increment attackerIp.
+      try {
+        await checkAndDeleteIdToken("email", hugeEmail, "000000", {
+          ip: attackerIp,
+        });
+        expect.fail("Expected oversized ID probe to fail");
+      } catch (err) {
+        expect((err as Error).message).to.equal("邮箱验证码错误。");
+      }
+
+      const ipAttempt = await db.LoginAttempt.findOne({
+        where: { key: `auth:ip:${attackerIp}` },
+      });
+      expect(ipAttempt?.count).to.equal(2);
+    } finally {
+      await db.LoginAttempt.destroy({
+        where: { key: `auth:ip:${attackerIp}` },
+      });
+    }
+  });
 });

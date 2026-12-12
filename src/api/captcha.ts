@@ -20,6 +20,8 @@ export const captchaWindowMs = 15 * 60 * 1000;
 export const captchaChallengeTtlMs = 5 * 60 * 1000;
 export const baseCaptchaDifficulty = 15;
 export const escalatedCaptchaDifficulty = 17;
+export const maxTargetIdLength = 320;
+const maxIpLength = 128;
 
 export type CaptchaCheckContext = {
   scope: CaptchaScope;
@@ -40,12 +42,15 @@ function getCaptchaSecret(): string {
 
 function normalizeIp(ip: string | undefined): string | undefined {
   const trimmed = ip?.trim();
-  return trimmed && trimmed.length > 0 ? trimmed : undefined;
+  if (!trimmed || trimmed.length > maxIpLength) {
+    return undefined;
+  }
+  return trimmed;
 }
 
 function normalizeTargetId(idType: IdType, id: string): string | undefined {
   const trimmed = id.trim();
-  if (!trimmed) {
+  if (!trimmed || trimmed.length > maxTargetIdLength) {
     return undefined;
   }
   return idType === "email" ? trimmed.toLowerCase() : trimmed;
@@ -68,6 +73,14 @@ function buildAuthKeys(params: {
     }
   }
   return keys;
+}
+
+function buildPasswordLockoutKey(
+  idType: IdType,
+  id: string,
+): string | undefined {
+  const cleanId = normalizeTargetId(idType, id);
+  return cleanId ? `pwd-lockout:id:${idType}:${cleanId}` : undefined;
 }
 
 function buildOtpSendKeys(params: {
@@ -141,6 +154,29 @@ export async function recordAuthFailure(params: {
   });
 }
 
+/**
+ * Records a failed password login attempt, incrementing both adaptive CAPTCHA
+ * keys (`auth:*`) and the dedicated password-lockout counter (`pwd-lockout:*`)
+ * so non-password OTP failures cannot lock a user out of password login.
+ */
+export async function recordPasswordFailure(params: {
+  ip?: string;
+  idType: IdType;
+  id: string;
+  transaction?: Transaction;
+  nowMs?: number;
+}): Promise<void> {
+  const keys = buildAuthKeys(params);
+  const lockoutKey = buildPasswordLockoutKey(params.idType, params.id);
+  if (lockoutKey) {
+    keys.push(lockoutKey);
+  }
+  await incrementAttemptKeys(keys, {
+    transaction: params.transaction,
+    nowMs: params.nowMs,
+  });
+}
+
 export async function recordOtpSendAttempt(params: {
   ip?: string;
   idType: IdType;
@@ -156,9 +192,9 @@ export async function recordOtpSendAttempt(params: {
 }
 
 /**
- * Clears target-account failure tracking after successful authentication.
- * Client IP counts are intentionally not cleared so an attacker cannot reset
- * IP-level credential-stuffing protection by logging into their own account.
+ * Clears target-account failure and password-lockout tracking after successful
+ * authentication. Client IP counts are intentionally not cleared so an attacker
+ * cannot reset IP-level credential-stuffing protection via their own account.
  */
 export async function clearTargetAuthFailures(
   idType: IdType,
@@ -170,7 +206,14 @@ export async function clearTargetAuthFailures(
     return;
   }
   await db.LoginAttempt.destroy({
-    where: { key: `auth:id:${idType}:${cleanId}` },
+    where: {
+      key: {
+        [Op.in]: [
+          `auth:id:${idType}:${cleanId}`,
+          `pwd-lockout:id:${idType}:${cleanId}`,
+        ],
+      },
+    },
     transaction,
   });
 }
@@ -178,30 +221,30 @@ export async function clearTargetAuthFailures(
 export async function getCaptchaRequirement(ctx: CaptchaCheckContext): Promise<{
   required: boolean;
   difficulty: number;
-  targetAuthFailures: number;
+  targetPasswordFailures: number;
 }> {
   const nowMs = ctx.nowMs ?? Date.now();
   const windowStartCutoff = new Date(nowMs - captchaWindowMs);
 
   const authKeys = buildAuthKeys(ctx);
   const otpKeys = ctx.scope === "otp-send" ? buildOtpSendKeys(ctx) : [];
-  const allKeys = [...authKeys, ...otpKeys];
+  const lockoutKey =
+    ctx.scope === "auth" && ctx.idType && ctx.id
+      ? buildPasswordLockoutKey(ctx.idType, ctx.id)
+      : undefined;
+  const allKeys = [
+    ...authKeys,
+    ...otpKeys,
+    ...(lockoutKey ? [lockoutKey] : []),
+  ];
 
   if (allKeys.length === 0) {
     return {
       required: false,
       difficulty: baseCaptchaDifficulty,
-      targetAuthFailures: 0,
+      targetPasswordFailures: 0,
     };
   }
-
-  const targetKey =
-    ctx.idType && ctx.id
-      ? (() => {
-          const cleanId = normalizeTargetId(ctx.idType, ctx.id);
-          return cleanId ? `auth:id:${ctx.idType}:${cleanId}` : undefined;
-        })()
-      : undefined;
 
   const rows = await db.LoginAttempt.findAll({
     where: {
@@ -214,15 +257,14 @@ export async function getCaptchaRequirement(ctx: CaptchaCheckContext): Promise<{
 
   let maxAuthCount = 0;
   let maxOtpCount = 0;
-  let targetAuthFailures = 0;
+  let targetPasswordFailures = 0;
   for (const row of rows) {
     if (row.key.startsWith("otp-send:")) {
       maxOtpCount = Math.max(maxOtpCount, row.count);
+    } else if (row.key.startsWith("pwd-lockout:")) {
+      targetPasswordFailures = row.count;
     } else {
       maxAuthCount = Math.max(maxAuthCount, row.count);
-      if (targetKey && row.key === targetKey) {
-        targetAuthFailures = row.count;
-      }
     }
   }
 
@@ -238,7 +280,7 @@ export async function getCaptchaRequirement(ctx: CaptchaCheckContext): Promise<{
       ? escalatedCaptchaDifficulty
       : baseCaptchaDifficulty;
 
-  return { required, difficulty, targetAuthFailures };
+  return { required, difficulty, targetPasswordFailures };
 }
 
 function signChallengePayload(payload: string): string {
@@ -361,7 +403,7 @@ export async function verifyAndConsumeCaptchaToken(
 export async function enforceCaptchaIfRequired(
   ctx: CaptchaCheckContext,
   captchaToken: unknown,
-): Promise<{ targetAuthFailures: number }> {
+): Promise<{ targetPasswordFailures: number }> {
   const requirement = await getCaptchaRequirement(ctx);
   if (requirement.required) {
     await verifyAndConsumeCaptchaToken(captchaToken, {
@@ -369,5 +411,5 @@ export async function enforceCaptchaIfRequired(
       nowMs: ctx.nowMs,
     });
   }
-  return { targetAuthFailures: requirement.targetAuthFailures };
+  return { targetPasswordFailures: requirement.targetPasswordFailures };
 }
