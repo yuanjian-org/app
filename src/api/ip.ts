@@ -45,18 +45,23 @@ export function resolveClientIp(
 /**
  * Attach client IP address to the context. Cannot be used in combination with
  * auth*().
+ *
+ * @param options.log Set to false for high-frequency routes (e.g. passive
+ * polling) to avoid log spam.
  */
-export const ip = () =>
+export const ip = (options?: { log?: boolean }) =>
   middleware(async ({ ctx, next }) => {
     const clientIp = resolveClientIp(ctx.req);
-    const remoteAddress =
-      ctx.req.connection?.remoteAddress ?? ctx.req.socket?.remoteAddress;
 
-    console.log(
-      `ip() middleware resolved client IP: ${clientIp}` +
-        ` | X-Forwarded-For: ${ctx.req.headers["x-forwarded-for"]}` +
-        ` | remoteAddress: ${remoteAddress}`,
-    );
+    if (options?.log !== false) {
+      const remoteAddress =
+        ctx.req.connection?.remoteAddress ?? ctx.req.socket?.remoteAddress;
+      console.log(
+        `ip() middleware resolved client IP: ${clientIp}` +
+          ` | X-Forwarded-For: ${ctx.req.headers["x-forwarded-for"]}` +
+          ` | remoteAddress: ${remoteAddress}`,
+      );
+    }
 
     return await next({
       ctx: {

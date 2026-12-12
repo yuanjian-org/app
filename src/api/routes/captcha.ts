@@ -19,8 +19,15 @@ const zCaptchaRouteInput = z.object({
   id: z.string().max(maxTargetIdLength).nullable(),
 });
 
+/**
+ * Polled passively as the user types, so IP logging is disabled.
+ *
+ * Note: `required` may reveal that an ID had recent failed logins or OTP
+ * sends. This is accepted because the same signal is observable by simply
+ * submitting a CAPTCHA-less login or send request for that ID.
+ */
 const getStatus = procedure
-  .use(ip())
+  .use(ip({ log: false }))
   .input(zCaptchaRouteInput)
   .output(zCaptchaStatus)
   .query(async ({ input, ctx }) => {

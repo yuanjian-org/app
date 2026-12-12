@@ -9,10 +9,13 @@ import {
   baseCaptchaDifficulty,
   captchaWindowMs,
   clearTargetAuthFailures,
+  computeCaptchaDifficulty,
   createCaptchaChallenge,
   enforceCaptchaIfRequired,
   escalatedCaptchaDifficulty,
   getCaptchaRequirement,
+  maxCaptchaDifficulty,
+  normalizeIp,
   recordAuthFailure,
   recordOtpSendAttempt,
   recordPasswordFailure,
@@ -341,20 +344,13 @@ describe("api/captcha", function () {
     createdChallengeIds.push(expiredChallengeId, activeChallengeId);
 
     const now = Date.now();
+    // Recently updated, but its counting window ended over an hour ago, so it
+    // no longer affects CAPTCHA decisions and must be purged.
     await db.LoginAttempt.create({
       key: staleKey,
       count: 4,
-      windowStartedAt: new Date(now - 10 * 86400000),
+      windowStartedAt: new Date(now - captchaWindowMs - 2 * 3600000),
     });
-    await db.LoginAttempt.sequelize!.query(
-      `UPDATE "LoginAttempts" SET "updatedAt" = :oldDate WHERE "key" = :key`,
-      {
-        replacements: {
-          oldDate: new Date(now - 10 * 86400000),
-          key: staleKey,
-        },
-      },
-    );
 
     await db.LoginAttempt.create({
       key: freshKey,
@@ -390,5 +386,71 @@ describe("api/captcha", function () {
     expect(remainingFresh).to.not.equal(null);
     expect(remainingExpired).to.equal(null);
     expect(remainingActive).to.not.equal(null);
+  });
+
+  it("scales PoW difficulty progressively up to the ceiling", () => {
+    expect(computeCaptchaDifficulty(0)).to.equal(baseCaptchaDifficulty);
+    expect(computeCaptchaDifficulty(2)).to.equal(baseCaptchaDifficulty);
+    expect(computeCaptchaDifficulty(3)).to.equal(escalatedCaptchaDifficulty);
+    expect(computeCaptchaDifficulty(5)).to.equal(escalatedCaptchaDifficulty);
+    expect(computeCaptchaDifficulty(6)).to.equal(
+      escalatedCaptchaDifficulty + 1,
+    );
+    expect(computeCaptchaDifficulty(12)).to.equal(
+      escalatedCaptchaDifficulty + 2,
+    );
+    expect(computeCaptchaDifficulty(24)).to.equal(maxCaptchaDifficulty);
+    expect(computeCaptchaDifficulty(10000)).to.equal(maxCaptchaDifficulty);
+  });
+
+  it("raises required difficulty for heavy IP-level failures", async () => {
+    const ip = `198.18.${Math.floor(Math.random() * 250)}.${
+      Math.floor(Math.random() * 250) + 1
+    }`;
+    createdKeys.push(`auth:ip:${ip}`);
+    for (let i = 0; i < 12; i++) {
+      await recordAuthFailure({ ip });
+    }
+    const requirement = await getCaptchaRequirement({ scope: "auth", ip });
+    expect(requirement.required).to.equal(true);
+    expect(requirement.difficulty).to.equal(escalatedCaptchaDifficulty + 2);
+  });
+
+  it("rejects tokens above the maximum difficulty", async () => {
+    const challenge = createCaptchaChallenge(maxCaptchaDifficulty + 1);
+    let err: Error | undefined;
+    try {
+      await verifyAndConsumeCaptchaToken(`${challenge.challengeToken}.0`);
+    } catch (e) {
+      err = e as Error;
+    }
+    expect(err?.message).to.equal(captchaInvalidMessage);
+  });
+
+  it("canonicalizes IPs into rate-limiting buckets", () => {
+    expect(normalizeIp(" 203.0.113.7 ")).to.equal("203.0.113.7");
+    expect(normalizeIp("::ffff:203.0.113.7")).to.equal("203.0.113.7");
+    expect(normalizeIp("::FFFF:cb00:7107")).to.equal("203.0.113.7");
+    expect(normalizeIp("2001:db8:1:2:3:4:5:6")).to.equal("2001:db8:1:2::/64");
+    expect(normalizeIp("2001:DB8:1:2::abcd")).to.equal("2001:db8:1:2::/64");
+    expect(normalizeIp("2001:db8::1")).to.equal("2001:db8:0:0::/64");
+    expect(normalizeIp("fe80::1%eth0")).to.equal("fe80:0:0:0::/64");
+    expect(normalizeIp("64:ff9b::198.51.100.1")).to.equal("64:ff9b:0:0::/64");
+    expect(normalizeIp("unknown")).to.equal("unknown");
+    expect(normalizeIp("   ")).to.equal(undefined);
+    expect(normalizeIp(undefined)).to.equal(undefined);
+  });
+
+  it("shares IP counters across a single IPv6 /64", async () => {
+    const prefix = `2001:db8:${Math.floor(Math.random() * 0xffff).toString(
+      16,
+    )}:1`;
+    createdKeys.push(`auth:ip:${prefix}::/64`);
+    await recordAuthFailure({ ip: `${prefix}::1` });
+    const rotated = await getCaptchaRequirement({
+      scope: "auth",
+      ip: `${prefix}:dead:beef:0:2`,
+    });
+    expect(rotated.required).to.equal(true);
   });
 });

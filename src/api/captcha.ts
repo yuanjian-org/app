@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import net from "net";
 import { Op, Transaction, UniqueConstraintError } from "sequelize";
 import db from "./database/db";
 import sequelize from "./database/sequelize";
@@ -22,6 +23,14 @@ export const captchaWindowMs = 15 * 60 * 1000;
 export const captchaChallengeTtlMs = 5 * 60 * 1000;
 export const baseCaptchaDifficulty = 15;
 export const escalatedCaptchaDifficulty = 17;
+/**
+ * Upper bound for progressive difficulty. Proof-of-Work is a cost multiplier
+ * for scripted attackers, not a human check: native code solves even this
+ * ceiling quickly, while the in-browser solver still finishes in about a
+ * second. Per-account lockout (authAccountLockoutThreshold) remains the hard
+ * limit on password guessing.
+ */
+export const maxCaptchaDifficulty = 20;
 const maxIpLength = 128;
 
 export type CaptchaCheckContext = {
@@ -41,12 +50,79 @@ function getCaptchaSecret(): string {
   return `yuanjian-login-captcha-v1:${secret}`;
 }
 
-function normalizeIp(ip: string | undefined): string | undefined {
+/**
+ * Expands an IPv6 address (without zone ID) into 8 hextets, or returns
+ * undefined if it cannot be parsed.
+ */
+function expandIpv6(addr: string): number[] | undefined {
+  let text = addr;
+  const tail: number[] = [];
+  const lastColon = text.lastIndexOf(":");
+  const maybeV4 = text.slice(lastColon + 1);
+  if (net.isIPv4(maybeV4)) {
+    const o = maybeV4.split(".").map(Number);
+    tail.push((o[0] << 8) | o[1], (o[2] << 8) | o[3]);
+    text = text.slice(0, lastColon + 1) + "0";
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) {
+    return undefined;
+  }
+  const parse = (h: string) =>
+    h === "" ? [] : h.split(":").map((x) => parseInt(x, 16));
+  const head = parse(halves[0]);
+  const rest = halves.length === 2 ? parse(halves[1]) : [];
+  if (tail.length > 0) {
+    // Replace the "0" placeholder with the two IPv4-derived hextets.
+    (halves.length === 2 ? rest : head).pop();
+  }
+  const fill = 8 - head.length - rest.length - tail.length;
+  if (fill < 0 || (halves.length === 1 && fill !== 0)) {
+    return undefined;
+  }
+  const out = [...head, ...new Array<number>(fill).fill(0), ...rest, ...tail];
+  return out.every((x) => Number.isInteger(x) && x >= 0 && x <= 0xffff)
+    ? out
+    : undefined;
+}
+
+/**
+ * Canonicalizes a client IP into a rate-limiting bucket. IPv4-mapped IPv6
+ * addresses collapse to plain IPv4, and IPv6 addresses are bucketed by /64
+ * because a single client typically controls an entire /64 prefix and could
+ * otherwise rotate addresses for fresh counters.
+ */
+export function normalizeIp(ip: string | undefined): string | undefined {
   const trimmed = ip?.trim();
   if (!trimmed || trimmed.length > maxIpLength) {
     return undefined;
   }
-  return trimmed;
+  const addr = trimmed.split("%")[0].toLowerCase();
+  if (net.isIPv4(addr)) {
+    return addr;
+  }
+  if (!net.isIPv6(addr)) {
+    return trimmed;
+  }
+  const hextets = expandIpv6(addr);
+  if (!hextets) {
+    return trimmed;
+  }
+  const isV4Mapped =
+    hextets.slice(0, 5).every((x) => x === 0) && hextets[5] === 0xffff;
+  if (isV4Mapped) {
+    return [
+      hextets[6] >> 8,
+      hextets[6] & 0xff,
+      hextets[7] >> 8,
+      hextets[7] & 0xff,
+    ].join(".");
+  }
+  const prefix = hextets
+    .slice(0, 4)
+    .map((x) => x.toString(16))
+    .join(":");
+  return `${prefix}::/64`;
 }
 
 function normalizeTargetId(idType: IdType, id: string): string | undefined {
@@ -219,6 +295,16 @@ export async function clearTargetAuthFailures(
   });
 }
 
+export const otpSendTooFrequentMessage = "验证码发送过于频繁，请稍后再试。";
+
+/**
+ * Takes non-blocking transaction-scoped advisory locks for the IP and target
+ * OTP-send keys. Concurrent requests sharing either key fail fast instead of
+ * waiting, so a burst cannot pin pooled DB connections while the lock holder
+ * performs further queries or the outbound SMS/email call. This matches the
+ * send cooldown, which already rejects a second send from the same IP or to
+ * the same target.
+ */
 export async function acquireOtpSendLocks(params: {
   ip?: string;
   idType: IdType;
@@ -227,16 +313,19 @@ export async function acquireOtpSendLocks(params: {
 }): Promise<void> {
   const lockKeys = [...new Set(buildOtpSendKeys(params))].sort();
   for (const key of lockKeys) {
-    await sequelize.query(
-      `SELECT pg_advisory_xact_lock(
+    const [rows] = (await sequelize.query(
+      `SELECT pg_try_advisory_xact_lock(
         hashtext('yuanjian-otp-send'),
         hashtext(:key)
-      );`,
+      ) AS "locked";`,
       {
         replacements: { key },
         transaction: params.transaction,
       },
-    );
+    )) as [Array<{ locked: boolean }>, unknown];
+    if (!rows[0]?.locked) {
+      throw generalBadRequestError(otpSendTooFrequentMessage);
+    }
   }
 }
 
@@ -360,12 +449,24 @@ export async function getCaptchaRequirement(ctx: CaptchaCheckContext): Promise<{
       : effectiveAuthCount >= authCaptchaThreshold;
 
   const peakCount = Math.max(effectiveAuthCount, maxOtpCount);
-  const difficulty =
-    peakCount >= captchaEscalationThreshold
-      ? escalatedCaptchaDifficulty
-      : baseCaptchaDifficulty;
+  const difficulty = computeCaptchaDifficulty(peakCount);
 
   return { required, difficulty, targetPasswordFailures };
+}
+
+/**
+ * Base difficulty below the escalation threshold, then escalated difficulty
+ * plus one bit per doubling of the failure count, capped at
+ * maxCaptchaDifficulty. E.g. 3 → 17, 6 → 18, 12 → 19, 24+ → 20.
+ */
+export function computeCaptchaDifficulty(peakCount: number): number {
+  if (peakCount < captchaEscalationThreshold) {
+    return baseCaptchaDifficulty;
+  }
+  const doublings = Math.floor(
+    Math.log2(peakCount / captchaEscalationThreshold),
+  );
+  return Math.min(maxCaptchaDifficulty, escalatedCaptchaDifficulty + doublings);
 }
 
 function signChallengePayload(payload: string): string {
@@ -398,7 +499,11 @@ export function createCaptchaChallenge(
 
 export async function verifyAndConsumeCaptchaToken(
   captchaToken: unknown,
-  options?: { minDifficulty?: number; nowMs?: number },
+  options?: {
+    minDifficulty?: number;
+    nowMs?: number;
+    transaction?: Transaction;
+  },
 ): Promise<void> {
   if (typeof captchaToken !== "string" || captchaToken.trim().length === 0) {
     throw generalBadRequestError(captchaRequiredMessage);
@@ -436,7 +541,7 @@ export async function verifyAndConsumeCaptchaToken(
 
   const difficulty = Number(difficultyStr);
   const minDifficulty = options?.minDifficulty ?? baseCaptchaDifficulty;
-  if (difficulty < minDifficulty || difficulty > 24) {
+  if (difficulty < minDifficulty || difficulty > maxCaptchaDifficulty) {
     throw generalBadRequestError(captchaInvalidMessage);
   }
 
@@ -473,10 +578,13 @@ export async function verifyAndConsumeCaptchaToken(
   }
 
   try {
-    await db.UsedCaptchaChallenge.create({
-      challengeId,
-      expiresAt: new Date(expiresAt),
-    });
+    // Use the caller's transaction (if any) so the insert does not need a
+    // second pooled connection, and so a rolled-back request (e.g. a failed
+    // SMS send) does not burn the user's CAPTCHA token.
+    await db.UsedCaptchaChallenge.create(
+      { challengeId, expiresAt: new Date(expiresAt) },
+      { transaction: options?.transaction },
+    );
   } catch (err) {
     if (err instanceof UniqueConstraintError) {
       throw generalBadRequestError(captchaInvalidMessage);
@@ -503,6 +611,7 @@ export async function enforceCaptchaIfRequired(
     await verifyAndConsumeCaptchaToken(captchaToken, {
       minDifficulty: requirement.difficulty,
       nowMs: ctx.nowMs,
+      transaction: ctx.transaction,
     });
   }
   return {
@@ -524,6 +633,12 @@ const maxUnverifiedQueueDepth = 4;
  * IP and target identifier so a parallel burst from a clean IP cannot test
  * multiple passwords or OTPs before the first failure activates CAPTCHA, while
  * allowing legitimate concurrent users behind a shared NAT IP to succeed.
+ *
+ * This gate is best-effort and per process: bursts spread across multiple
+ * server instances are not serialized. Hard guarantees come from DB-atomic
+ * checks instead: reservePasswordLockoutSlot for passwords and
+ * IdToken.failedAttempts for OTPs. Saturating the queue for a target ID only
+ * makes the (low-friction) CAPTCHA required for that ID; it never blocks.
  */
 export async function withUnverifiedAuthGate<T>(
   params: {

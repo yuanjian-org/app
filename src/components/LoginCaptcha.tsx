@@ -317,7 +317,6 @@ export default function LoginCaptcha({
     isVerified ? "verified" : "idle",
   );
   const [solvedExpiresAt, setSolvedExpiresAt] = useState<number | null>(null);
-  const [honeypot, setHoneypot] = useState("");
   const [dragOffsetPx, setDragOffsetPx] = useState(0);
 
   const effectiveStatus: WidgetStatus =
@@ -369,10 +368,6 @@ export default function LoginCaptcha({
       if (effectiveStatus === "solving") {
         return;
       }
-      // Honeypot filled by automated form-filler bots.
-      if (honeypot.length > 0) {
-        return;
-      }
 
       const runId = ++activeRunIdRef.current;
       abortSolveRef.current = false;
@@ -415,14 +410,7 @@ export default function LoginCaptcha({
         onVerified(undefined);
       }
     },
-    [
-      challenge,
-      effectiveStatus,
-      honeypot,
-      onVerified,
-      requestFreshChallenge,
-      solveFn,
-    ],
+    [challenge, effectiveStatus, onVerified, requestFreshChallenge, solveFn],
   );
 
   // Fallback TTL expiry for uncontrolled standalone <LoginCaptcha /> usage when
@@ -533,23 +521,6 @@ export default function LoginCaptcha({
 
   return (
     <Box w="full" position="relative">
-      <input
-        type="text"
-        name="captcha_hp_field"
-        tabIndex={-1}
-        autoComplete="off"
-        aria-hidden="true"
-        value={honeypot}
-        onChange={(ev) => setHoneypot(ev.target.value)}
-        style={{
-          position: "absolute",
-          opacity: 0,
-          height: 0,
-          width: 0,
-          pointerEvents: "none",
-        }}
-      />
-
       {effectiveStatus === "verified" ? (
         <Flex
           w="full"

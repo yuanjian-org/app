@@ -322,42 +322,6 @@ describe("LoginCaptcha component", () => {
     expect(getByTestId("race-token").textContent).to.equal(solvedTok);
   });
 
-  it("blocks verification when the honeypot field is filled", async () => {
-    const tokens: Array<string | undefined> = [];
-
-    const { container, getByTestId, queryByTestId } = rtl.render(
-      React.createElement(
-        chakra.ChakraProvider,
-        null,
-        React.createElement(mod.default, {
-          required: true,
-          challenge: sampleChallenge,
-          onVerified: (tok) => {
-            tokens.push(tok);
-          },
-          requestFreshChallenge: () => Promise.resolve(sampleChallenge),
-        }),
-      ),
-    );
-
-    const honeypotInput = container.querySelector(
-      'input[name="captcha_hp_field"]',
-    ) as HTMLInputElement;
-    expect(honeypotInput).to.not.equal(null);
-
-    rtl.fireEvent.change(honeypotInput, {
-      target: { value: "http://spam-bot.example" },
-    });
-
-    await rtl.act(async () => {
-      rtl.fireEvent.click(getByTestId("login-captcha-trigger"));
-      await new Promise((r) => setTimeout(r, 30));
-    });
-
-    expect(queryByTestId("login-captcha-verified")).to.equal(null);
-    expect(tokens).to.deep.equal([]);
-  });
-
   it("preserves verified UI across remount and expires in hook", async () => {
     // Mint expiresAt dynamically on each status/challenge fetch so the 200ms
     // initial status debounce does not consume the token's remaining lifetime.

@@ -1276,4 +1276,113 @@ describe("idTokens adaptive CAPTCHA protection", function () {
       await db.IdToken.destroy({ where: { phone: { [Op.in]: phones } } });
     }
   });
+
+  it("fails fast on a same-target burst larger than the DB pool", async () => {
+    const randDigits = String(Math.floor(Math.random() * 1e8)).padStart(8, "0");
+    const phone = `+86139${randDigits}`;
+    const ips = Array.from(
+      { length: 8 },
+      (_, i) => `192.0.2.${(Math.floor(Math.random() * 25) * 10 + i) % 250}`,
+    );
+    cleanupKeys.push(
+      `otp-send:id:phone:${phone}`,
+      ...ips.map((ip) => `otp-send:ip:${ip}`),
+    );
+
+    const smsStub = sinon.stub(smsModule, "sms").callsFake(async () => {
+      await new Promise((r) => setTimeout(r, 200));
+    });
+    sinon.stub(tokenModule, "generateToken").resolves("123456");
+
+    // Every request carries a valid CAPTCHA token, which forces the lock
+    // holder to insert into UsedCaptchaChallenges while others contend.
+    const tokens = await Promise.all(
+      ips.map(async () => {
+        const challenge = createCaptchaChallenge(baseCaptchaDifficulty);
+        cleanupChallengeIds.push(challenge.challengeToken.split(".")[0]);
+        return await solveCaptchaChallenge(challenge);
+      }),
+    );
+
+    try {
+      const startedAt = Date.now();
+      const outcomes = await Promise.allSettled(
+        ips.map((ip, i) =>
+          idTokensRouter
+            .createCaller({
+              req: {
+                headers: { "x-forwarded-for": ip },
+                connection: { remoteAddress: "127.0.0.1" },
+              },
+              res: {},
+            } as never)
+            .send({ idType: "phone", id: phone, captchaToken: tokens[i] }),
+        ),
+      );
+      const elapsedMs = Date.now() - startedAt;
+
+      const succeeded = outcomes.filter((o) => o.status === "fulfilled");
+      const rateLimited = outcomes.filter(
+        (o): o is PromiseRejectedResult =>
+          o.status === "rejected" &&
+          (o.reason as Error).message.includes("验证码发送过于频繁"),
+      );
+      expect(succeeded.length).to.equal(1);
+      expect(rateLimited.length).to.equal(ips.length - 1);
+      expect(smsStub.callCount).to.equal(1);
+      expect(elapsedMs).to.be.lessThan(5000);
+    } finally {
+      await db.IdToken.destroy({ where: { phone } });
+    }
+  });
+
+  it("does not burn the CAPTCHA token when the SMS send fails", async () => {
+    const randDigits = String(Math.floor(Math.random() * 1e8)).padStart(8, "0");
+    const phone = `+86139${randDigits}`;
+    const ip = `198.51.100.${Math.floor(Math.random() * 200) + 10}`;
+    cleanupKeys.push(`otp-send:id:phone:${phone}`, `otp-send:ip:${ip}`);
+
+    const smsStub = sinon.stub(smsModule, "sms");
+    smsStub.onFirstCall().rejects(new Error("SMS provider down"));
+    smsStub.onSecondCall().resolves();
+    sinon.stub(tokenModule, "generateToken").resolves("123456");
+
+    const challenge = createCaptchaChallenge(baseCaptchaDifficulty);
+    const challengeId = challenge.challengeToken.split(".")[0];
+    cleanupChallengeIds.push(challengeId);
+    const solved = await solveCaptchaChallenge(challenge);
+
+    const caller = idTokensRouter.createCaller({
+      req: {
+        headers: { "x-forwarded-for": ip },
+        connection: { remoteAddress: "127.0.0.1" },
+      },
+      res: {},
+    } as never);
+
+    try {
+      let smsErr: Error | undefined;
+      try {
+        await caller.send({ idType: "phone", id: phone, captchaToken: solved });
+      } catch (e) {
+        smsErr = e as Error;
+      }
+      expect(smsErr?.message).to.include("SMS provider down");
+      const usedAfterFailure = await db.UsedCaptchaChallenge.findOne({
+        where: { challengeId },
+      });
+      expect(usedAfterFailure).to.equal(null);
+
+      // Retrying with the same token succeeds because the failed attempt was
+      // rolled back entirely.
+      await caller.send({ idType: "phone", id: phone, captchaToken: solved });
+      expect(smsStub.callCount).to.equal(2);
+      const usedAfterSuccess = await db.UsedCaptchaChallenge.findOne({
+        where: { challengeId },
+      });
+      expect(usedAfterSuccess).to.not.equal(null);
+    } finally {
+      await db.IdToken.destroy({ where: { phone } });
+    }
+  });
 });

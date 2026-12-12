@@ -29,6 +29,7 @@ import { isPasswordProhibited } from "shared/Role";
 import {
   acquireOtpSendLocks,
   enforceCaptchaIfRequired,
+  otpSendTooFrequentMessage,
   recordOtpSendAttempt,
   withUnverifiedAuthGate,
 } from "../captcha";
@@ -62,7 +63,7 @@ export async function sendImpl(
     }
   }
 
-  // Serialize concurrent OTP send requests sharing the same IP or target ID so
+  // Reject concurrent OTP send requests sharing the same IP or target ID so
   // parallel bursts cannot bypass the send cooldown or otpSendCaptchaThreshold.
   await acquireOtpSendLocks({ ip, idType, id, transaction });
 
@@ -84,7 +85,7 @@ export async function sendImpl(
     last &&
     moment().diff(last.updatedAt, "seconds") < tokenMinSendIntervalInSeconds
   ) {
-    throw generalBadRequestError("验证码发送过于频繁，请稍后再试。");
+    throw generalBadRequestError(otpSendTooFrequentMessage);
   }
 
   await enforceCaptchaIfRequired(

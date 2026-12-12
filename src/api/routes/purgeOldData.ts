@@ -1,5 +1,6 @@
 import { Op, Transaction } from "sequelize";
 import db from "../database/db";
+import { captchaWindowMs } from "../captcha";
 
 export async function purgeOldData(transaction?: Transaction) {
   console.log("Purge old data...");
@@ -44,10 +45,12 @@ export async function purgeOldData(transaction?: Transaction) {
     transaction,
   });
 
+  // Rows outside the counting window no longer affect CAPTCHA decisions.
+  // Keep a one-hour margin to avoid racing with in-window upserts.
   await db.LoginAttempt.destroy({
     where: {
-      updatedAt: {
-        [Op.lt]: new Date(now - 7 * 86400000), // 7 days
+      windowStartedAt: {
+        [Op.lt]: new Date(now - captchaWindowMs - 3600000),
       },
     },
     transaction,

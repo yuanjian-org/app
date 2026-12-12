@@ -661,10 +661,16 @@ describe("Auth Providers", function () {
         }
         expect(findOneSpy.callCount).to.equal(10);
 
-        // Immediate follow-up with the real password must remain locked out.
-        const extraChallenge = createCaptchaChallenge(
-          escalatedCaptchaDifficulty,
-        );
+        // Immediate follow-up with the real password must remain locked out,
+        // even with a CAPTCHA solved at the (progressively higher) difficulty
+        // now required.
+        const { difficulty } = await getCaptchaRequirement({
+          scope: "auth",
+          idType: "email",
+          id: testEmail,
+        });
+        expect(difficulty).to.be.greaterThan(escalatedCaptchaDifficulty);
+        const extraChallenge = createCaptchaChallenge(difficulty);
         cleanupChallengeIds.push(extraChallenge.challengeToken.split(".")[0]);
         const extraToken = await solveCaptchaChallenge(extraChallenge, {
           chunkSize: 65536,
