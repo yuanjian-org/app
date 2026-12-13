@@ -150,16 +150,14 @@ const send = procedure
 
 import User from "../../shared/User";
 import { notifyRolesIgnoreError } from "api/notify";
-import { resolveClientIp } from "../ip";
 
 export async function setPhoneImpl(
   phone: string,
   token: string,
   me: User,
   transaction: Transaction,
-  ip?: string,
 ) {
-  await checkAndDeleteIdToken("phone", phone, token, { ip });
+  await checkAndDeleteIdToken("phone", phone, token);
 
   const existing = await db.User.findOne({
     attributes: ["id", "roles"],
@@ -252,10 +250,9 @@ const setPhone = procedure
       token: z.string(),
     }),
   )
-  .mutation(async ({ input: { phone, token }, ctx: { me, req } }) => {
-    const clientIp = resolveClientIp(req);
+  .mutation(async ({ input: { phone, token }, ctx: { me } }) => {
     await sequelize.transaction(async (transaction) => {
-      await setPhoneImpl(phone, token, me, transaction, clientIp);
+      await setPhoneImpl(phone, token, me, transaction);
     });
   });
 
@@ -379,10 +376,9 @@ const setEmail = procedure
       token: z.string(),
     }),
   )
-  .mutation(async ({ input: { email, token }, ctx: { me, req } }) => {
-    const clientIp = resolveClientIp(req);
+  .mutation(async ({ input: { email, token }, ctx: { me } }) => {
     await sequelize.transaction(async (transaction) => {
-      await setEmailImpl(me.id, email, token, transaction, clientIp);
+      await setEmailImpl(me.id, email, token, transaction);
     });
 
     invalidateUserCache(me.id);
@@ -393,9 +389,8 @@ export async function setEmailImpl(
   email: string,
   token: string,
   transaction: Transaction,
-  ip?: string,
 ) {
-  await checkAndDeleteIdToken("email", email, token, { ip });
+  await checkAndDeleteIdToken("email", email, token);
 
   const existing = await db.User.findOne({
     attributes: ["id"],

@@ -85,9 +85,9 @@ export function getProviders(
           !isBoundedTrimmedString(id, maxTargetIdLength) ||
           !isBoundedNonEmptyString(password, maxPasswordInputLength)
         ) {
-          if (clientIp) {
-            await recordAuthFailure({ ip: clientIp });
-          }
+          // Not counted as a failure: malformed input cannot guess anything,
+          // and counting it before CAPTCHA enforcement would let anyone
+          // inflate the IP counter for free.
           return null;
         }
 
@@ -95,7 +95,13 @@ export function getProviders(
           { ip: clientIp, idType, id, captchaToken },
           async () => {
             const { captchaVerified } = await enforceCaptchaIfRequired(
-              { scope: "auth", ip: clientIp, idType, id },
+              {
+                scope: "auth",
+                ip: clientIp,
+                idType,
+                id,
+                enforceIpHardLimit: true,
+              },
               captchaToken,
             );
             const { attemptCount, lockedOut } =
@@ -178,9 +184,9 @@ export function getProviders(
           !isBoundedTrimmedString(id, maxTargetIdLength) ||
           !isBoundedTrimmedString(token, maxOtpInputLength)
         ) {
-          if (clientIp) {
-            await recordAuthFailure({ ip: clientIp });
-          }
+          // Not counted as a failure: malformed input cannot guess anything,
+          // and counting it before CAPTCHA enforcement would let anyone
+          // inflate the IP counter for free.
           return null;
         }
 

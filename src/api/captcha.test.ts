@@ -504,7 +504,7 @@ describe("api/captcha", function () {
     expect(rotated.required).to.equal(true);
   });
 
-  it("enforces the hard per-IP auth cap even with a valid token", async () => {
+  it("enforces the opt-in per-IP cap even with a valid token", async () => {
     const ip = `198.18.${Math.floor(Math.random() * 250)}.${
       Math.floor(Math.random() * 250) + 1
     }`;
@@ -516,7 +516,7 @@ describe("api/captcha", function () {
       { where: { key } },
     );
 
-    const ctx = { scope: "auth" as const, ip };
+    const ctx = { scope: "auth" as const, ip, enforceIpHardLimit: true };
     const { difficulty } = await getCaptchaRequirement(ctx);
     const challenge = createCaptchaChallenge(difficulty);
     createdChallengeIds.push(challenge.challengeToken.split(".")[0]);
@@ -538,5 +538,18 @@ describe("api/captcha", function () {
     );
     const result = await enforceCaptchaIfRequired(ctx, solved);
     expect(result.captchaVerified).to.equal(true);
+
+    // The cap is opt-in (password login only); other auth callers proceed.
+    await db.LoginAttempt.update(
+      { count: authIpHardLimit },
+      { where: { key } },
+    );
+    const otherChallenge = createCaptchaChallenge(difficulty);
+    createdChallengeIds.push(otherChallenge.challengeToken.split(".")[0]);
+    const other = await enforceCaptchaIfRequired(
+      { scope: "auth", ip },
+      await solveCaptchaChallenge(otherChallenge),
+    );
+    expect(other.captchaVerified).to.equal(true);
   });
 });

@@ -27,9 +27,10 @@ export const otpSendCaptchaThreshold = 2;
 export const captchaEscalationThreshold = 3;
 export const authAccountLockoutThreshold = 10;
 /**
- * Hard cap on auth failures per (bucketed) IP per window, regardless of
- * CAPTCHA, to bound credential stuffing across many accounts. High enough to
- * tolerate typos from many users behind a shared NAT.
+ * Hard cap on auth failures per (bucketed) IP per window, after which password
+ * login is rejected regardless of CAPTCHA, to bound credential stuffing across
+ * many accounts. High enough to tolerate typos from many users behind a shared
+ * NAT. Only failures recorded after CAPTCHA enforcement count toward it.
  */
 export const authIpHardLimit = 100;
 export const captchaWindowMs = 15 * 60 * 1000;
@@ -53,6 +54,12 @@ export type CaptchaCheckContext = {
   id?: string;
   transaction?: Transaction;
   nowMs?: number;
+  /**
+   * Reject outright once the IP reaches authIpHardLimit. Only password login
+   * sets this: credential stuffing is a password threat, while OTP login and
+   * password reset are already bounded per OTP and by send limits.
+   */
+  enforceIpHardLimit?: boolean;
 };
 
 function getCaptchaSecret(): string {
@@ -609,7 +616,7 @@ export async function enforceCaptchaIfRequired(
 }> {
   const requirement = await getCaptchaRequirement(ctx);
   // Checked before the token so a solved CAPTCHA cannot bypass the cap.
-  if (ctx.scope === "auth" && requirement.ipAuthCount >= authIpHardLimit) {
+  if (ctx.enforceIpHardLimit && requirement.ipAuthCount >= authIpHardLimit) {
     throw generalBadRequestError(authTooFrequentMessage);
   }
   const shouldVerify =

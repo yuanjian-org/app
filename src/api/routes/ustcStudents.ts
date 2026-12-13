@@ -12,7 +12,6 @@ import { Op, Transaction } from "sequelize";
 import { setEmailImpl } from "./idTokens";
 import { generalBadRequestError, noPermissionError } from "api/errors";
 import { WhiteLabel, whiteLabel } from "../../shared/WhiteLabel";
-import { resolveClientIp } from "../ip";
 
 export async function validateImpl(
   me: User,
@@ -20,7 +19,6 @@ export async function validateImpl(
   token: string,
   transaction: Transaction,
   currentWhiteLabel: WhiteLabel,
-  ip?: string,
 ) {
   // Only allow USTC student self-validation on the ustc tenant.
   if (currentWhiteLabel !== "ustc") {
@@ -44,7 +42,7 @@ export async function validateImpl(
     );
   }
 
-  await setEmailImpl(me.id, email, token, transaction, ip);
+  await setEmailImpl(me.id, email, token, transaction);
 
   const user = await db.User.findByPk(me.id, {
     attributes: ["id", "roles", "menteeStatus"],
@@ -73,17 +71,9 @@ const validate = procedure
       token: z.string(),
     }),
   )
-  .mutation(async ({ ctx: { me, req }, input }) => {
-    const clientIp = resolveClientIp(req);
+  .mutation(async ({ ctx: { me }, input }) => {
     await sequelize.transaction(async (transaction) => {
-      await validateImpl(
-        me,
-        input.email,
-        input.token,
-        transaction,
-        whiteLabel,
-        clientIp,
-      );
+      await validateImpl(me, input.email, input.token, transaction, whiteLabel);
     });
 
     invalidateUserCache(me.id);

@@ -11,11 +11,14 @@ import * as isDevModule from "shared/isDev";
 import * as whiteLabelModule from "shared/WhiteLabel";
 import { CredentialsConfig } from "next-auth/providers/credentials";
 import {
+  authIpHardLimit,
   createCaptchaChallenge,
   escalatedCaptchaDifficulty,
   getCaptchaRequirement,
+  recordAuthFailure,
 } from "../captcha";
 import {
+  authTooFrequentMessage,
   captchaInvalidMessage,
   captchaRequiredMessage,
   solveCaptchaChallenge,
@@ -1006,6 +1009,119 @@ describe("Auth Providers", function () {
         if (createdUserId) {
           await db.User.destroy({ where: { id: createdUserId } });
         }
+      }
+    });
+  });
+
+  describe("per-IP hard cap", () => {
+    function randomTestIp() {
+      const octet = () => Math.floor(Math.random() * 250) + 1;
+      return `198.18.${octet()}.${octet()}`;
+    }
+
+    function credentialProvidersForIp(ip: string) {
+      const list = getProviders({
+        headers: { "x-forwarded-for": ip },
+        connection: { remoteAddress: "127.0.0.1" },
+      });
+      const find = (id: string) =>
+        list.find((p) => p.id === id) as CredentialsConfig<
+          Record<string, never>
+        >;
+      return { password: find("id-password"), token: find("id-token") };
+    }
+
+    async function solveFor(ip: string, id: string) {
+      const req = await getCaptchaRequirement({
+        scope: "auth",
+        ip,
+        idType: "email",
+        id,
+      });
+      const challenge = createCaptchaChallenge(req.difficulty);
+      cleanupChallengeIds.push(challenge.challengeToken.split(".")[0]);
+      return await solveCaptchaChallenge(challenge, { chunkSize: 65536 });
+    }
+
+    it("does not count malformed credentials toward the IP", async () => {
+      const ip = randomTestIp();
+      const key = `auth:ip:${ip}`;
+      cleanupAttemptKeys.push(key);
+      const { password, token } = credentialProvidersForIp(ip);
+
+      for (const provider of [password, token]) {
+        const res = await provider.authorize!(
+          {
+            idType: "email",
+            id: `${"z".repeat(5000)}@example.com`,
+            password: "",
+            token: "",
+          },
+          {} as never,
+        );
+        expect(res).to.equal(null);
+      }
+      expect(await db.LoginAttempt.findOne({ where: { key } })).to.equal(null);
+    });
+
+    it("blocks password login, but not OTP login, at the cap", async () => {
+      const ip = randomTestIp();
+      const key = `auth:ip:${ip}`;
+      const email = `ip-cap-${randomUUID()}@example.com`;
+      cleanupAttemptKeys.push(
+        key,
+        `auth:id:email:${email}`,
+        `pwd-lockout:id:email:${email}`,
+      );
+      await recordAuthFailure({ ip });
+      await db.LoginAttempt.update(
+        { count: authIpHardLimit },
+        { where: { key } },
+      );
+      const providersForIp = credentialProvidersForIp(ip);
+
+      const password = "mysecretpassword";
+      const user = await db.User.create({
+        email,
+        name: "IP Cap User",
+        password: await hash(password, 10),
+        roles: [],
+      });
+
+      try {
+        // Even a correct password with a solved CAPTCHA is rejected.
+        let err: Error | undefined;
+        try {
+          await providersForIp.password.authorize!(
+            {
+              idType: "email",
+              id: email,
+              password,
+              captchaToken: await solveFor(ip, email),
+            },
+            {} as never,
+          );
+        } catch (e) {
+          err = e as Error;
+        }
+        expect(err?.message).to.equal(authTooFrequentMessage);
+
+        // OTP login is already bounded per OTP, so users behind the same IP
+        // can still sign in.
+        await db.IdToken.create({ email, token: "654321", ip: "127.0.0.1" });
+        const otpUser = await providersForIp.token.authorize!(
+          {
+            idType: "email",
+            id: email,
+            token: "654321",
+            captchaToken: await solveFor(ip, email),
+          },
+          {} as never,
+        );
+        expect(otpUser?.id).to.equal(user.id);
+      } finally {
+        await db.IdToken.destroy({ where: { email } });
+        await db.User.destroy({ where: { id: user.id } });
       }
     });
   });
