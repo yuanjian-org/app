@@ -1,6 +1,7 @@
+import type { IncomingMessage, ServerResponse } from "http";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
-import {
+import idTokensRouter, {
   resetPasswordImpl,
   updateMyPhoneAndPreference,
   sendImpl,
@@ -11,6 +12,8 @@ import { expect } from "chai";
 import * as smsModule from "../sms";
 import * as emailModule from "../../api/email";
 import * as tokenModule from "../../shared/token";
+import * as nextAuthNext from "next-auth/next";
+import type { Session } from "next-auth";
 import sinon from "sinon";
 import moment from "moment";
 import { TRPCError } from "@trpc/server";
@@ -1143,5 +1146,62 @@ describe("updateMyPhoneAndPreference", () => {
     await user.reload({ transaction });
     void expect(user.phone).to.equal(nonChinaPhone);
     void expect(user.preference?.smsDisabled).to.deep.equal(["基础"]);
+  });
+});
+
+describe("idTokens limit admin endpoints", () => {
+  const testKey = { scope: "sms", window: "hour" } as const;
+
+  afterEach(async () => {
+    sinon.restore();
+    await db.VerificationCodeLimitLift.destroy({
+      where: { scope: "sms", channel: "sms", subject: "", window: "hour" },
+    });
+  });
+
+  function makeCaller() {
+    return idTokensRouter.createCaller({
+      req: { headers: {} } as IncomingMessage,
+      res: {} as ServerResponse,
+    });
+  }
+
+  it("allows only UserAdmin and forbids MentorshipAdmin", async () => {
+    const sessionStub = sinon.stub(nextAuthNext, "getServerSession");
+    sessionStub.resolves({
+      expires: new Date(Date.now() + 60000).toISOString(),
+      me: { id: "u1", roles: ["MentorshipAdmin"] },
+    } as Session);
+
+    const caller = makeCaller();
+    for (const action of [
+      () => caller.getLimits(),
+      () => caller.setLimitLift({ key: testKey, lifted: true }),
+    ]) {
+      let forbiddenErr: unknown;
+      try {
+        await action();
+      } catch (err) {
+        forbiddenErr = err;
+      }
+      expect(forbiddenErr).to.be.instanceOf(TRPCError);
+      expect((forbiddenErr as TRPCError).code).to.equal("FORBIDDEN");
+    }
+
+    sessionStub.resolves({
+      expires: new Date(Date.now() + 60000).toISOString(),
+      me: { id: "admin1", roles: ["UserAdmin"] },
+    } as Session);
+
+    await caller.setLimitLift({ key: testKey, lifted: true });
+    const lifted = await caller.getLimits();
+    const smsRow = lifted.siteWide.find((s) => s.scope === "sms")!;
+    expect(smsRow.hour.key).to.deep.equal(testKey);
+    expect(smsRow.hour.liftedUntil).to.be.a("string");
+
+    await caller.setLimitLift({ key: testKey, lifted: false });
+    const restored = await caller.getLimits();
+    const restoredSms = restored.siteWide.find((s) => s.scope === "sms")!;
+    expect(restoredSms.hour.liftedUntil).to.equal(null);
   });
 });

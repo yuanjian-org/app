@@ -8,15 +8,21 @@ import sequelize from "./database/sequelize";
 import * as notifyModule from "./notify";
 import {
   acquireVerificationCodeSendLocks,
+  getVerificationCodeLimitUsage,
   lastSiteWideAlertMs,
   normalizeTarget,
   reserveVerificationCodeSend,
+  setVerificationCodeLimitLift,
   siteWideLimitMessage,
   targetLimitMessage,
   verificationCodeIpLimitMessage,
   verificationCodeLimits,
   verificationCodeTooFrequentMessage,
 } from "./verificationCodeLimits";
+import {
+  VerificationLimitKey,
+  zVerificationLimitKey,
+} from "../shared/VerificationCodeLimit";
 
 describe("verificationCodeLimits", function () {
   this.timeout(15000);
@@ -516,5 +522,279 @@ describe("verificationCodeLimits", function () {
 
     // Re-open `transaction` so afterEach rollback succeeds cleanly.
     transaction = await sequelize.transaction();
+  });
+
+  it("lifts limits temporarily and auto-restores after window", async () => {
+    const baseMs = Date.now();
+    const hourMs = 60 * 60 * 1000;
+    const dayMs = 24 * hourMs;
+    const monthMs = 30 * dayMs;
+
+    // 1. Per-target hourly limit: lift for 1h, auto-restored at baseMs + 1h.
+    const phone = randomChinaPhone();
+    for (let i = 0; i < verificationCodeLimits.perTarget.hour; i++) {
+      await reserveVerificationCodeSend({
+        idType: "phone",
+        id: phone,
+        ip: randomIp(),
+        nowMs: baseMs + i,
+        transaction,
+      });
+    }
+    await expectRejected(
+      reserveVerificationCodeSend({
+        idType: "phone",
+        id: phone,
+        ip: randomIp(),
+        nowMs: baseMs + 100,
+        transaction,
+      }),
+      targetLimitMessage("phone"),
+    );
+
+    await setVerificationCodeLimitLift({
+      key: {
+        scope: "target",
+        channel: "sms",
+        subject: phone,
+        window: "hour",
+      },
+      lifted: true,
+      nowMs: baseMs + 200,
+      transaction,
+    });
+    await reserveVerificationCodeSend({
+      idType: "phone",
+      id: phone,
+      ip: randomIp(),
+      nowMs: baseMs + 300,
+      transaction,
+    });
+
+    for (let i = 0; i < verificationCodeLimits.perTarget.hour; i++) {
+      await db.VerificationCodeSend.create(
+        {
+          channel: "sms",
+          international: false,
+          target: phone,
+          ip: randomIp(),
+          createdAt: new Date(baseMs + hourMs - 1000 + i),
+        },
+        { transaction },
+      );
+    }
+    await expectRejected(
+      reserveVerificationCodeSend({
+        idType: "phone",
+        id: phone,
+        ip: randomIp(),
+        nowMs: baseMs + 200 + hourMs,
+        transaction,
+      }),
+      targetLimitMessage("phone"),
+    );
+
+    // 2. Per-IP IPv6 /64 daily limit: lift for 24h and restore manually.
+    const ipv6Prefix = `2001:db8:${Math.floor(Math.random() * 0xfff).toString(
+      16,
+    )}:77`;
+    const ipv6Bucket = `${ipv6Prefix}::/64`;
+    const ipLiftKey: VerificationLimitKey = {
+      scope: "ip",
+      channel: "email",
+      subject: ipv6Bucket,
+      window: "day",
+    };
+    await db.VerificationCodeSend.bulkCreate(
+      Array.from({ length: verificationCodeLimits.perIp.day }, (_, i) => ({
+        channel: "email",
+        international: false,
+        target: `u${i}-${randomUUID()}@example.com`,
+        ip: ipv6Bucket,
+        createdAt: new Date(baseMs - 2 * hourMs + i),
+      })),
+      { transaction },
+    );
+    await expectRejected(
+      reserveVerificationCodeSend({
+        idType: "email",
+        id: `next-${randomUUID()}@example.com`,
+        ip: `${ipv6Prefix}::9`,
+        nowMs: baseMs,
+        transaction,
+      }),
+      verificationCodeIpLimitMessage,
+    );
+    await setVerificationCodeLimitLift({
+      key: ipLiftKey,
+      lifted: true,
+      nowMs: baseMs,
+      transaction,
+    });
+    await reserveVerificationCodeSend({
+      idType: "email",
+      id: `ok-${randomUUID()}@example.com`,
+      ip: `${ipv6Prefix}::9`,
+      nowMs: baseMs + 1000,
+      transaction,
+    });
+    await setVerificationCodeLimitLift({
+      key: ipLiftKey,
+      lifted: false,
+      nowMs: baseMs + 2000,
+      transaction,
+    });
+    await expectRejected(
+      reserveVerificationCodeSend({
+        idType: "email",
+        id: `blocked-${randomUUID()}@example.com`,
+        ip: `${ipv6Prefix}::9`,
+        nowMs: baseMs + 3000,
+        transaction,
+      }),
+      verificationCodeIpLimitMessage,
+    );
+
+    // 3. Site-wide monthly email limit: lift expires after 30 days.
+    await db.VerificationCodeSend.bulkCreate(
+      Array.from({ length: verificationCodeLimits.email.month }, (_, i) => ({
+        channel: "email",
+        international: false,
+        target: `m${i}-${randomUUID()}@example.com`,
+        ip: randomIp(),
+        createdAt: new Date(baseMs - 5 * dayMs + i),
+      })),
+      { transaction },
+    );
+    await expectRejected(
+      reserveVerificationCodeSend({
+        idType: "email",
+        id: `m-over-${randomUUID()}@example.com`,
+        ip: randomIp(),
+        nowMs: baseMs,
+        transaction,
+      }),
+      siteWideLimitMessage("email"),
+    );
+    await setVerificationCodeLimitLift({
+      key: { scope: "email", window: "month" },
+      lifted: true,
+      nowMs: baseMs,
+      transaction,
+    });
+    await reserveVerificationCodeSend({
+      idType: "email",
+      id: `m-lifted-${randomUUID()}@example.com`,
+      ip: randomIp(),
+      nowMs: baseMs + 1000,
+      transaction,
+    });
+    // Add fresh rows within 30d of (baseMs + monthMs) and verify auto-restore.
+    await db.VerificationCodeSend.bulkCreate(
+      Array.from({ length: verificationCodeLimits.email.month }, (_, i) => ({
+        channel: "email",
+        international: false,
+        target: `m2-${i}-${randomUUID()}@example.com`,
+        ip: randomIp(),
+        createdAt: new Date(baseMs + monthMs - dayMs + i),
+      })),
+      { transaction },
+    );
+    await expectRejected(
+      reserveVerificationCodeSend({
+        idType: "email",
+        id: `m-expired-${randomUUID()}@example.com`,
+        ip: randomIp(),
+        nowMs: baseMs + monthMs,
+        transaction,
+      }),
+      siteWideLimitMessage("email"),
+    );
+
+    // 4. Zod schema rejects unsupported scope/window combinations.
+    expect(
+      zVerificationLimitKey.safeParse({
+        scope: "internationalSms",
+        window: "month",
+      }).success,
+    ).to.equal(false);
+    expect(
+      zVerificationLimitKey.safeParse({
+        scope: "target",
+        channel: "sms",
+        subject: phone,
+        window: "month",
+      }).success,
+    ).to.equal(false);
+  });
+
+  it("reports usage, matched users, and active lifts", async () => {
+    const baseMs = Date.now();
+    const userPhone = randomChinaPhone();
+    const zeroLiftPhone = randomChinaPhone();
+    const ip = randomIp();
+    const user = await db.User.create(
+      {
+        name: "测试用户",
+        phone: userPhone,
+        email: `AdminView-${randomUUID()}@Example.com`,
+      },
+      { transaction },
+    );
+
+    await reserveVerificationCodeSend({
+      idType: "phone",
+      id: userPhone,
+      ip,
+      nowMs: baseMs - 1000,
+      transaction,
+    });
+    await reserveVerificationCodeSend({
+      idType: "email",
+      id: user.email!,
+      ip,
+      nowMs: baseMs - 500,
+      transaction,
+    });
+    await setVerificationCodeLimitLift({
+      key: {
+        scope: "target",
+        channel: "sms",
+        subject: zeroLiftPhone,
+        window: "day",
+      },
+      lifted: true,
+      nowMs: baseMs,
+      transaction,
+    });
+
+    const usage = await getVerificationCodeLimitUsage({
+      nowMs: baseMs,
+      transaction,
+    });
+    const smsSite = usage.siteWide.find((s) => s.scope === "sms")!;
+    expect(smsSite.hour.count).to.be.at.least(1);
+    expect(smsSite.hour.limit).to.equal(verificationCodeLimits.sms.hour);
+
+    const smsTarget = usage.targets.find(
+      (t) => t.channel === "sms" && t.target === userPhone,
+    );
+    expect(smsTarget?.userId).to.equal(user.id);
+    expect(smsTarget?.userName).to.equal("测试用户");
+    expect(smsTarget?.hour.count).to.equal(1);
+
+    const emailTarget = usage.targets.find(
+      (t) => t.channel === "email" && t.target === user.email!.toLowerCase(),
+    );
+    expect(emailTarget?.userId).to.equal(user.id);
+
+    const liftedTarget = usage.targets.find(
+      (t) => t.channel === "sms" && t.target === zeroLiftPhone,
+    );
+    expect(liftedTarget?.day.count).to.equal(0);
+    expect(liftedTarget?.day.liftedUntil).to.be.a("string");
+
+    const smsIp = usage.ips.find((r) => r.channel === "sms" && r.ip === ip);
+    expect(smsIp?.hour.count).to.equal(1);
   });
 });

@@ -35,6 +35,7 @@ import DeletedSummary from "./models/DeletedSummary";
 import PearlStudent from "./models/PearlStudent";
 import IdToken from "./models/IdToken";
 import VerificationCodeSend from "./models/VerificationCodeSend";
+import VerificationCodeLimitLift from "./models/VerificationCodeLimitLift";
 import Org from "./models/Org";
 import OrgMentor from "./models/OrgMentor";
 import OrgOwner from "./models/OrgOwner";
@@ -80,6 +81,7 @@ const db = {
   PearlStudent,
   IdToken,
   VerificationCodeSend,
+  VerificationCodeLimitLift,
 };
 
 export default db;

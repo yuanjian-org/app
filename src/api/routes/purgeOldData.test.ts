@@ -229,4 +229,35 @@ describe("purgeOldData", () => {
     });
     expect(remaining.map((r) => r.id)).to.deep.equal([withinMonthSend.id]);
   });
+
+  it("purges only expired VerificationCodeLimitLift rows", async () => {
+    const now = Date.now();
+    await db.VerificationCodeLimitLift.bulkCreate(
+      [
+        {
+          scope: "sms",
+          channel: "sms",
+          subject: "",
+          window: "hour",
+          expiresAt: new Date(now - 1000),
+        },
+        {
+          scope: "email",
+          channel: "email",
+          subject: "",
+          window: "hour",
+          expiresAt: new Date(now + 60000),
+        },
+      ],
+      { transaction },
+    );
+
+    await purgeOldData(transaction);
+
+    const remaining = await db.VerificationCodeLimitLift.findAll({
+      where: { scope: ["sms", "email"], subject: "", window: "hour" },
+      transaction,
+    });
+    expect(remaining.map((r) => r.scope)).to.deep.equal(["email"]);
+  });
 });
