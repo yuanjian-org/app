@@ -196,7 +196,7 @@ describe("purgeOldData", () => {
     expect(meetings[0].id).to.equal(newMeeting!.id);
   });
 
-  it("purges VerificationCodeSend rows older than 2 days", async () => {
+  it("purges VerificationCodeSend rows older than 32 days", async () => {
     const now = Date.now();
     const oneDay = 86400000;
 
@@ -206,17 +206,17 @@ describe("purgeOldData", () => {
         international: false,
         target: "+8613800138001",
         ip: "203.0.113.1",
-        createdAt: new Date(now - 3 * oneDay),
+        createdAt: new Date(now - 33 * oneDay),
       },
       { transaction },
     );
-    const recentSend = await db.VerificationCodeSend.create(
+    const withinMonthSend = await db.VerificationCodeSend.create(
       {
         channel: "sms",
         international: false,
         target: "+8613800138002",
         ip: "203.0.113.1",
-        createdAt: new Date(now - 12 * 3600 * 1000),
+        createdAt: new Date(now - 20 * oneDay),
       },
       { transaction },
     );
@@ -224,9 +224,9 @@ describe("purgeOldData", () => {
     await purgeOldData(transaction);
 
     const remaining = await db.VerificationCodeSend.findAll({
-      where: { id: [oldSend.id, recentSend.id] },
+      where: { id: [oldSend.id, withinMonthSend.id] },
       transaction,
     });
-    expect(remaining.map((r) => r.id)).to.deep.equal([recentSend.id]);
+    expect(remaining.map((r) => r.id)).to.deep.equal([withinMonthSend.id]);
   });
 });

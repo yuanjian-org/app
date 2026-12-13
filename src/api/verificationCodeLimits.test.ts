@@ -310,11 +310,22 @@ describe("verificationCodeLimits", function () {
     expect(notifyStub.callCount).to.equal(2);
   });
 
-  it("enforces 100/hr, 500/day SMS and email limits separately", async () => {
-    expect(verificationCodeLimits.sms).to.deep.equal({ hour: 100, day: 500 });
-    expect(verificationCodeLimits.email).to.deep.equal({ hour: 100, day: 500 });
+  it("enforces 100/hr, 200/day, 300/month SMS and email limits", async () => {
+    expect(verificationCodeLimits.sms).to.deep.equal({
+      hour: 100,
+      day: 200,
+      month: 300,
+    });
+    expect(verificationCodeLimits.email).to.deep.equal({
+      hour: 100,
+      day: 200,
+      month: 300,
+    });
     const baseMs = Date.now();
+    const hourMs = 60 * 60 * 1000;
+    const dayMs = 24 * hourMs;
 
+    // 1. Hourly ceiling (100/hour) for SMS.
     await db.VerificationCodeSend.bulkCreate(
       Array.from({ length: verificationCodeLimits.sms.hour }, (_, i) => ({
         channel: "sms",
@@ -338,6 +349,9 @@ describe("verificationCodeLimits", function () {
     );
     expect(notifyStub.callCount).to.equal(1);
     expect(notifyStub.firstCall.args[1]).to.equal("短信验证码发送量已达上限");
+    expect(notifyStub.firstCall.args[2]).to.include(
+      "每小时 100 条，每天 200 条，每月 300 条",
+    );
 
     // Email verification still works up to its own 100/hr ceiling.
     await db.VerificationCodeSend.bulkCreate(
@@ -357,7 +371,6 @@ describe("verificationCodeLimits", function () {
       transaction,
       nowMs: baseMs + 1500,
     });
-
     await expectRejected(
       reserveVerificationCodeSend({
         idType: "email",
@@ -370,6 +383,61 @@ describe("verificationCodeLimits", function () {
     );
     expect(notifyStub.callCount).to.equal(2);
     expect(notifyStub.secondCall.args[1]).to.equal("邮件验证码发送量已达上限");
+
+    // 2. Daily ceiling (200/day): add 100 more SMS sends 2 hours later, then
+    //    verify at +4h (0 in the last hour, 200 in the last 24 hours).
+    await db.VerificationCodeSend.bulkCreate(
+      Array.from({ length: 100 }, (_, i) => ({
+        channel: "sms",
+        international: false,
+        target: randomChinaPhone(),
+        ip: randomIp(),
+        createdAt: new Date(baseMs + 2 * hourMs + i),
+      })),
+      { transaction },
+    );
+    await expectRejected(
+      reserveVerificationCodeSend({
+        idType: "phone",
+        id: randomChinaPhone(),
+        ip: randomIp(),
+        transaction,
+        nowMs: baseMs + 4 * hourMs,
+      }),
+      siteWideLimitMessage("sms"),
+    );
+
+    // 3. Monthly ceiling (300/month): add 100 more SMS sends at +3 days, then
+    //    verify at +5 days (0 in the last 24h, 300 in the last 30 days).
+    await db.VerificationCodeSend.bulkCreate(
+      Array.from({ length: 100 }, (_, i) => ({
+        channel: "sms",
+        international: false,
+        target: randomChinaPhone(),
+        ip: randomIp(),
+        createdAt: new Date(baseMs + 3 * dayMs + i),
+      })),
+      { transaction },
+    );
+    await expectRejected(
+      reserveVerificationCodeSend({
+        idType: "phone",
+        id: randomChinaPhone(),
+        ip: randomIp(),
+        transaction,
+        nowMs: baseMs + 5 * dayMs,
+      }),
+      siteWideLimitMessage("sms"),
+    );
+
+    // Once the earliest 100 sends slide past 30 days, sending succeeds again.
+    await reserveVerificationCodeSend({
+      idType: "phone",
+      id: randomChinaPhone(),
+      ip: randomIp(),
+      transaction,
+      nowMs: baseMs + 30 * dayMs + 5000,
+    });
   });
 
   it("fails fast on locks and never overshoots site-wide cap", async () => {

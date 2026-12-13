@@ -10,13 +10,15 @@ import { chinaPhonePrefix } from "../shared/strings/chinaPhonePrefix";
 type SlidingWindowLimit = {
   hour: number;
   day: number;
+  month?: number;
 };
 
 /**
  * Limits on user-initiated verification code (OTP) sends, protecting the SMS
  * and email quotas from being exhausted by attackers. Outbound system
  * notifications are neither limited nor counted. Windows are sliding: "hour"
- * is the last 60 minutes and "day" is the last 24 hours.
+ * is the last 60 minutes, "day" is the last 24 hours, and "month" is the last
+ * 30 days.
  */
 export const verificationCodeLimits = {
   // Per phone number or email address. Stops flooding a single victim.
@@ -30,8 +32,8 @@ export const verificationCodeLimits = {
   internationalSms: { hour: 10, day: 30 },
   // Site-wide, per channel. Bounds the worst-case cost of a distributed
   // attack using many IPs and many phone numbers or addresses.
-  sms: { hour: 100, day: 500 },
-  email: { hour: 100, day: 500 },
+  sms: { hour: 100, day: 200, month: 300 },
+  email: { hour: 100, day: 200, month: 300 },
 } as const;
 
 export const verificationCodeTooFrequentMessage =
@@ -62,6 +64,7 @@ export function siteWideLimitMessage(scope: SiteWideScope): string {
 
 const hourMs = 60 * 60 * 1000;
 const dayMs = 24 * hourMs;
+const monthMs = 30 * dayMs;
 const alertIntervalMs = hourMs;
 
 /**
@@ -88,14 +91,16 @@ function alertSiteWideLimit(scope: SiteWideScope, nowMs: number) {
   if (last !== undefined && nowMs - last < alertIntervalMs) return;
   lastSiteWideAlertMs.set(scope, nowMs);
 
-  const limit = verificationCodeLimits[scope];
+  const limit: SlidingWindowLimit = verificationCodeLimits[scope];
   const name = siteWideScopeNames[scope];
+  const quotaDesc =
+    `每小时 ${limit.hour} 条，每天 ${limit.day} 条` +
+    (limit.month !== undefined ? `，每月 ${limit.month} 条` : "");
   notifyRolesIgnoreError(
     ["SystemAlertSubscriber"],
     `${name}验证码发送量已达上限`,
-    `${name}验证码发送量已达上限（每小时 ${limit.hour} 条，每天 ` +
-      `${limit.day} 条），新的${name}验证码请求将被拒绝，直至用量回落。` +
-      "请检查是否存在恶意请求。",
+    `${name}验证码发送量已达上限（${quotaDesc}），新的${name}验证码请求将被` +
+      "拒绝，直至用量回落。请检查是否存在恶意请求。",
   );
 }
 
@@ -172,6 +177,7 @@ async function enforceSiteWideLimit({
   scope,
   hourCount,
   dayCount,
+  monthCount,
   heldSlot,
   nowMs,
   transaction,
@@ -179,12 +185,17 @@ async function enforceSiteWideLimit({
   scope: SiteWideScope;
   hourCount: number;
   dayCount: number;
+  monthCount: number;
   heldSlot: number;
   nowMs: number;
   transaction: Transaction;
 }): Promise<void> {
-  const limit = verificationCodeLimits[scope];
-  const remaining = Math.min(limit.hour - hourCount, limit.day - dayCount);
+  const limit: SlidingWindowLimit = verificationCodeLimits[scope];
+  const remaining = Math.min(
+    limit.hour - hourCount,
+    limit.day - dayCount,
+    limit.month !== undefined ? limit.month - monthCount : Infinity,
+  );
   if (remaining <= 0) {
     alertSiteWideLimit(scope, nowMs);
     throw generalBadRequestError(siteWideLimitMessage(scope));
@@ -219,6 +230,7 @@ type Counts = {
   internationalDay: number;
   channelHour: number;
   channelDay: number;
+  channelMonth: number;
 };
 
 /**
@@ -257,17 +269,21 @@ export async function reserveVerificationCodeSend({
     SELECT
       COUNT(*) FILTER (WHERE "target" = :target
         AND "createdAt" > :hourAgo) AS "targetHour",
-      COUNT(*) FILTER (WHERE "target" = :target) AS "targetDay",
+      COUNT(*) FILTER (WHERE "target" = :target
+        AND "createdAt" > :dayAgo) AS "targetDay",
       COUNT(*) FILTER (WHERE "ip" = :ipKey
         AND "createdAt" > :hourAgo) AS "ipHour",
-      COUNT(*) FILTER (WHERE "ip" = :ipKey) AS "ipDay",
+      COUNT(*) FILTER (WHERE "ip" = :ipKey
+        AND "createdAt" > :dayAgo) AS "ipDay",
       COUNT(*) FILTER (WHERE "international"
         AND "createdAt" > :hourAgo) AS "internationalHour",
-      COUNT(*) FILTER (WHERE "international") AS "internationalDay",
+      COUNT(*) FILTER (WHERE "international"
+        AND "createdAt" > :dayAgo) AS "internationalDay",
       COUNT(*) FILTER (WHERE "createdAt" > :hourAgo) AS "channelHour",
-      COUNT(*) AS "channelDay"
+      COUNT(*) FILTER (WHERE "createdAt" > :dayAgo) AS "channelDay",
+      COUNT(*) AS "channelMonth"
     FROM "VerificationCodeSends"
-    WHERE "channel" = :channel AND "createdAt" > :dayAgo
+    WHERE "channel" = :channel AND "createdAt" > :monthAgo
     `,
     {
       replacements: {
@@ -276,6 +292,7 @@ export async function reserveVerificationCodeSend({
         channel,
         hourAgo: new Date(nowMs - hourMs),
         dayAgo: new Date(nowMs - dayMs),
+        monthAgo: new Date(nowMs - monthMs),
       },
       type: QueryTypes.SELECT,
       transaction,
@@ -299,6 +316,7 @@ export async function reserveVerificationCodeSend({
       scope: "internationalSms",
       hourCount: c.internationalHour,
       dayCount: c.internationalDay,
+      monthCount: 0,
       heldSlot: intlSlot,
       nowMs,
       transaction,
@@ -308,6 +326,7 @@ export async function reserveVerificationCodeSend({
     scope: channel,
     hourCount: c.channelHour,
     dayCount: c.channelDay,
+    monthCount: c.channelMonth,
     heldSlot: channelSlot,
     nowMs,
     transaction,

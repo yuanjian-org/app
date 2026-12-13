@@ -5,7 +5,7 @@ import { BOOLEAN, TEXT } from "sequelize";
  * One row per user-initiated verification code (OTP) sent via SMS or email.
  * Used to enforce sliding-window send limits that protect the SMS and email
  * quotas. Outbound system notifications are not recorded here. Rows older than
- * 2 days are purged by purgeOldData().
+ * 32 days are purged by purgeOldData().
  */
 @Table({
   updatedAt: false,
