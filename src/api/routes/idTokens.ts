@@ -11,7 +11,11 @@ import { toChineseNumber } from "../../shared/strings/toChineseNumber";
 import { hash } from "bcryptjs";
 import { generalBadRequestError } from "../errors";
 import sequelize from "../database/sequelize";
-import { invalidateUserCache } from "../../pages/api/auth/[...nextauth]";
+import {
+  authOptions,
+  invalidateUserCache,
+} from "../../pages/api/auth/[...nextauth]";
+import { getServerSession } from "next-auth/next";
 import {
   tokenMaxAgeInMins,
   tokenMinSendIntervalInSeconds,
@@ -37,6 +41,16 @@ import {
   zVerificationLimitKey,
   zVerificationLimitUsage,
 } from "../../shared/VerificationCodeLimit";
+import {
+  createSliderCaptchaChallenge,
+  requireSliderCaptchaPassToken,
+  verifySliderCaptchaAttempt,
+} from "../sliderCaptcha";
+import {
+  zSliderCaptchaAttempt,
+  zSliderCaptchaChallengeOutput,
+  zSliderCaptchaVerifyOutput,
+} from "../../shared/SliderCaptcha";
 
 export async function sendImpl(
   idType: IdType,
@@ -147,10 +161,24 @@ export async function sendImpl(
  */
 const send = procedure
   .use(ip())
-  .input(z.object({ idType: zIdType, id: z.string() }))
-  .mutation(async ({ input: { idType, id }, ctx: { ip } }) => {
+  .input(
+    z.object({
+      idType: zIdType,
+      id: z.string(),
+      captchaToken: z.string().nullable().optional(),
+    }),
+  )
+  .mutation(async ({ input: { idType, id, captchaToken }, ctx }) => {
+    const session = await getServerSession(
+      ctx.req,
+      ctx.res,
+      authOptions(ctx.req),
+    );
+    if (!session) {
+      await requireSliderCaptchaPassToken(captchaToken);
+    }
     await sequelize.transaction(async (transaction) => {
-      await sendImpl(idType, id, ip, transaction);
+      await sendImpl(idType, id, ctx.ip, transaction);
     });
   });
 
@@ -407,6 +435,20 @@ const setLimitLift = procedure
     await setVerificationCodeLimitLift(input);
   });
 
+const createCaptchaChallenge = procedure
+  .output(zSliderCaptchaChallengeOutput)
+  .mutation(async ({ ctx }) => {
+    return await createSliderCaptchaChallenge(ctx.req);
+  });
+
+const verifyCaptcha = procedure
+  .input(zSliderCaptchaAttempt)
+  .output(zSliderCaptchaVerifyOutput)
+  .mutation(async ({ input }) => {
+    const captchaToken = await verifySliderCaptchaAttempt(input);
+    return { captchaToken };
+  });
+
 export default router({
   send,
   setPhone,
@@ -414,4 +456,6 @@ export default router({
   resetPassword,
   getLimits,
   setLimitLift,
+  createCaptchaChallenge,
+  verifyCaptcha,
 });

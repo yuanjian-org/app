@@ -13,6 +13,8 @@ import { whiteLabel } from "shared/WhiteLabel";
 import WeChatProvider from "./WeChatProvider";
 import YuantuSsoProvider from "./YuantuSsoProvider";
 import { LRUCache } from "lru-cache";
+import { consumeSliderCaptchaPassToken } from "../sliderCaptcha";
+import { sliderCaptchaErrorCode } from "shared/SliderCaptcha";
 
 // Precomputed bcrypt hash (cost 10) used when a user does not exist or has no
 // password set, preventing timing-based user enumeration.
@@ -63,6 +65,9 @@ const providers: NextAuthOptions["providers"] = [
         !isNonEmptyString(password)
       ) {
         return null;
+      }
+      if (!(await consumeSliderCaptchaPassToken(raw?.captchaToken))) {
+        throw new Error(sliderCaptchaErrorCode);
       }
       const idField = idType === "phone" ? "phone" : "email";
       const rateLimitKey = `${idField}:${id}`;

@@ -499,5 +499,10 @@
   "role-features": "Features vary by role. If you can't find what you need, ",
   "。": ".",
   "welcome-to-book": "Book an appointment anytime for career guidance, interview prep, relationship advice, or any other topic that matters to you:",
-  "验证码配额": "Verification Quotas"
+  "验证码配额": "Verification Quotas",
+  "请按住滑块，拖动到最右边": "Hold and slide right to verify",
+  "验证中...": "Verifying...",
+  "验证通过": "Verified",
+  "验证失败，请重试": "Verification failed, please retry",
+  "正在加载安全验证...": "Loading verification..."
 }
