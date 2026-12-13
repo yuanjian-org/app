@@ -796,6 +796,37 @@ describe("notify()", () => {
       await notify("基础", [user.id], templates, vars, transaction);
       void expect(smsStub.calledOnce).to.be.true;
     });
+
+    it("sends email only when skipSms is true", async () => {
+      const user = await db.User.create(
+        {
+          phone: "+8613800138001",
+          email: "alert-admin@test.com",
+          name: "Alert Admin",
+          roles: ["SystemAlertSubscriber"],
+        },
+        { transaction },
+      );
+
+      const templates = {
+        email: "E_114706970517",
+        domesticSms: "yaD264",
+        internationalSms: "0Rr8G",
+      };
+      const vars = {
+        subject: "短信验证码发送量已达上限",
+        content: "请检查是否存在恶意请求。",
+      };
+
+      await notify("基础", [user.id], templates, vars, transaction, {
+        skipSms: true,
+      });
+      void expect(smsStub.called).to.be.false;
+      void expect(emailStub.calledOnce).to.be.true;
+      expect(emailStub.firstCall.args[0]).to.deep.equal([
+        "alert-admin@test.com",
+      ]);
+    });
   });
 
   describe("template ID invariants", () => {
