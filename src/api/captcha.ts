@@ -8,17 +8,30 @@ import { IdType } from "shared/IdType";
 import {
   CaptchaChallenge,
   CaptchaScope,
+  authTooFrequentMessage,
   captchaInvalidMessage,
   captchaRequiredMessage,
   countLeadingZeroBits,
   maxTargetIdLength,
 } from "shared/captcha";
 
-export { maxTargetIdLength };
+export { authTooFrequentMessage, maxTargetIdLength };
+/**
+ * Failures within the window before CAPTCHA is required. This intentionally
+ * applies to the client IP as well as the target ID: one failure behind a
+ * shared NAT requires CAPTCHA for everyone on that IP for the window. This is
+ * acceptable because the client solves it automatically and invisibly.
+ */
 export const authCaptchaThreshold = 1;
 export const otpSendCaptchaThreshold = 2;
 export const captchaEscalationThreshold = 3;
 export const authAccountLockoutThreshold = 10;
+/**
+ * Hard cap on auth failures per (bucketed) IP per window, regardless of
+ * CAPTCHA, to bound credential stuffing across many accounts. High enough to
+ * tolerate typos from many users behind a shared NAT.
+ */
+export const authIpHardLimit = 100;
 export const captchaWindowMs = 15 * 60 * 1000;
 export const captchaChallengeTtlMs = 5 * 60 * 1000;
 export const baseCaptchaDifficulty = 15;
@@ -231,29 +244,6 @@ export async function recordAuthFailure(params: {
   });
 }
 
-/**
- * Records a failed password login attempt, incrementing both adaptive CAPTCHA
- * keys (`auth:*`) and the dedicated password-lockout counter (`pwd-lockout:*`)
- * so non-password OTP failures cannot lock a user out of password login.
- */
-export async function recordPasswordFailure(params: {
-  ip?: string;
-  idType: IdType;
-  id: string;
-  transaction?: Transaction;
-  nowMs?: number;
-}): Promise<void> {
-  const keys = buildAuthKeys(params);
-  const lockoutKey = buildPasswordLockoutKey(params.idType, params.id);
-  if (lockoutKey) {
-    keys.push(lockoutKey);
-  }
-  await incrementAttemptKeys(keys, {
-    transaction: params.transaction,
-    nowMs: params.nowMs,
-  });
-}
-
 export async function recordOtpSendAttempt(params: {
   ip?: string;
   idType: IdType;
@@ -392,6 +382,7 @@ export async function getCaptchaRequirement(ctx: CaptchaCheckContext): Promise<{
   required: boolean;
   difficulty: number;
   targetPasswordFailures: number;
+  ipAuthCount: number;
 }> {
   const nowMs = ctx.nowMs ?? Date.now();
   const windowStartCutoff = new Date(nowMs - captchaWindowMs);
@@ -413,6 +404,7 @@ export async function getCaptchaRequirement(ctx: CaptchaCheckContext): Promise<{
       required: false,
       difficulty: baseCaptchaDifficulty,
       targetPasswordFailures: 0,
+      ipAuthCount: 0,
     };
   }
 
@@ -462,7 +454,7 @@ export async function getCaptchaRequirement(ctx: CaptchaCheckContext): Promise<{
     computeCaptchaDifficulty(targetCount),
   );
 
-  return { required, difficulty, targetPasswordFailures };
+  return { required, difficulty, targetPasswordFailures, ipAuthCount };
 }
 
 /**
@@ -616,6 +608,10 @@ export async function enforceCaptchaIfRequired(
   targetPasswordFailures: number;
 }> {
   const requirement = await getCaptchaRequirement(ctx);
+  // Checked before the token so a solved CAPTCHA cannot bypass the cap.
+  if (ctx.scope === "auth" && requirement.ipAuthCount >= authIpHardLimit) {
+    throw generalBadRequestError(authTooFrequentMessage);
+  }
   const shouldVerify =
     requirement.required || hasNonEmptyCaptchaToken(captchaToken);
   if (shouldVerify) {
@@ -648,8 +644,10 @@ const maxUnverifiedQueueDepth = 4;
  * This gate is best-effort and per process: bursts spread across multiple
  * server instances are not serialized. Hard guarantees come from DB-atomic
  * checks instead: reservePasswordLockoutSlot for passwords and
- * IdToken.failedAttempts for OTPs. Saturating the queue for a target ID only
- * makes the (low-friction) CAPTCHA required for that ID; it never blocks.
+ * IdToken.failedAttempts for OTPs. Saturating the queue for an IP or target
+ * ID makes requests on that key (including other users behind the same IP)
+ * fail with captchaRequiredMessage; clients then solve the CAPTCHA
+ * automatically and retry, so this never blocks humans.
  */
 export async function withUnverifiedAuthGate<T>(
   params: {

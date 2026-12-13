@@ -2,7 +2,15 @@ import path from "path";
 import { createRequire } from "module";
 import React from "react";
 import { expect } from "chai";
-import { CaptchaChallenge, solveCaptchaChallenge } from "shared/captcha";
+import {
+  CaptchaChallenge,
+  captchaInvalidMessage,
+  captchaRequiredMessage,
+  isCaptchaErrorMessage,
+  solveCaptchaChallenge,
+  verifyProofOfWork,
+} from "shared/captcha";
+import type { AdaptiveCaptcha, CreateCaptchaChallenge } from "./LoginCaptcha";
 
 type LoginCaptchaMod = typeof import("./LoginCaptcha");
 
@@ -69,368 +77,253 @@ describe("LoginCaptcha component", () => {
     delete globalObj.window;
   });
 
-  it("renders nothing when required is false", () => {
-    const { queryByTestId } = rtl.render(
-      React.createElement(
-        chakra.ChakraProvider,
-        null,
-        React.createElement(mod.default, {
-          required: false,
-          challenge: null,
-          onVerified: () => undefined,
-          requestFreshChallenge: () => Promise.resolve(sampleChallenge),
-        }),
-      ),
-    );
+  type CreateChallengeInput = Parameters<CreateCaptchaChallenge>[0];
+  type SolveInput = Pick<
+    CaptchaChallenge,
+    "challengeToken" | "salt" | "difficulty"
+  >;
 
-    expect(queryByTestId("login-captcha-trigger")).to.equal(null);
-    expect(queryByTestId("login-captcha-verified")).to.equal(null);
-  });
-
-  it("verifies on single click and allows re-verification", async () => {
-    const tokens: Array<string | undefined> = [];
-    let freshRequests = 0;
-
-    const { getByTestId, findByTestId, getByLabelText } = rtl.render(
-      React.createElement(
-        chakra.ChakraProvider,
-        null,
-        React.createElement(mod.default, {
-          required: true,
-          challenge: sampleChallenge,
-          onVerified: (tok) => {
-            tokens.push(tok);
-          },
-          requestFreshChallenge: () => {
-            freshRequests += 1;
-            return Promise.resolve({
-              ...sampleChallenge,
-              challengeToken: `fresh-${freshRequests}.sig`,
-            });
-          },
-          solveFn: solveCaptchaChallenge,
-        }),
-      ),
-    );
-
-    const trigger = getByTestId("login-captcha-trigger");
-    rtl.fireEvent.click(trigger);
-
-    await findByTestId("login-captcha-verified");
-    const lastToken = tokens[tokens.length - 1];
-    expect(typeof lastToken).to.equal("string");
-    expect(lastToken!.startsWith("header.sig.")).to.equal(true);
-
-    // Clicking refresh fetches a brand new challenge and solves it.
-    const refreshBtn = getByLabelText("重新验证");
-    rtl.fireEvent.click(refreshBtn);
-
-    await findByTestId("login-captcha-verified");
-    expect(freshRequests).to.equal(1);
-    expect(tokens[tokens.length - 1]!.startsWith("fresh-1.sig.")).to.equal(
-      true,
-    );
-  });
-
-  it("ignores secondary mouse buttons and resets on pointercancel", () => {
-    const tokens: Array<string | undefined> = [];
-
-    const { getByTestId, queryByTestId } = rtl.render(
-      React.createElement(
-        chakra.ChakraProvider,
-        null,
-        React.createElement(mod.default, {
-          required: true,
-          challenge: sampleChallenge,
-          onVerified: (tok) => {
-            tokens.push(tok);
-          },
-          requestFreshChallenge: () => Promise.resolve(sampleChallenge),
-        }),
-      ),
-    );
-
-    const trigger = getByTestId("login-captcha-trigger");
-    rtl.fireEvent.click(trigger, { button: 2 });
-    rtl.fireEvent.pointerDown(trigger, {
-      pointerType: "mouse",
-      button: 2,
-      clientX: 10,
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
     });
-    expect(tokens).to.deep.equal([]);
+    return { promise, resolve };
+  }
 
-    rtl.fireEvent.pointerDown(trigger, {
-      pointerType: "touch",
-      button: 0,
-      clientX: 10,
+  function renderHarness(opts?: {
+    createChallenge?: CreateCaptchaChallenge;
+    solveFn?: (challenge: SolveInput) => Promise<string>;
+  }) {
+    const challengeInputs: CreateChallengeInput[] = [];
+    const solved: SolveInput[] = [];
+    const createChallenge: CreateCaptchaChallenge =
+      opts?.createChallenge ??
+      ((input) => {
+        challengeInputs.push(input);
+        return Promise.resolve({
+          ...sampleChallenge,
+          challengeToken: `challenge-${challengeInputs.length}.sig`,
+        });
+      });
+    const solveFn =
+      opts?.solveFn ??
+      ((challenge: SolveInput) => {
+        solved.push(challenge);
+        return Promise.resolve(`${challenge.challengeToken}.nonce`);
+      });
+
+    const harness: { captcha?: AdaptiveCaptcha } = {};
+    function Harness() {
+      const captcha = mod.useAdaptiveCaptcha({
+        scope: "auth",
+        idType: "email",
+        id: " user@example.com ",
+        createChallenge,
+        solveFn,
+      });
+      harness.captcha = captcha;
+      return React.createElement(mod.default, { status: captcha.status });
+    }
+    const view = rtl.render(
+      React.createElement(
+        chakra.ChakraProvider,
+        null,
+        React.createElement(Harness),
+      ),
+    );
+    const run = <R>(
+      attempt: (token: string | undefined) => Promise<R>,
+      isCaptchaResult?: (result: R) => boolean,
+    ): Promise<R> => {
+      if (!harness.captcha) throw new Error("harness not rendered");
+      return harness.captcha.run(attempt, isCaptchaResult);
+    };
+    const statusEl = () => view.getByTestId("login-captcha-status");
+    return { run, statusEl, challengeInputs, solved };
+  }
+
+  it("sends the first attempt without any CAPTCHA work", async () => {
+    const { run, statusEl, challengeInputs } = renderHarness();
+    const tokens: Array<string | undefined> = [];
+    let result = "";
+    await rtl.act(async () => {
+      result = await run((token) => {
+        tokens.push(token);
+        return Promise.resolve("ok");
+      });
     });
-    rtl.fireEvent.pointerMove(trigger, { clientX: 50 });
-    rtl.fireEvent.pointerCancel(trigger);
 
-    expect(queryByTestId("login-captcha-verified")).to.equal(null);
-    expect(tokens).to.deep.equal([]);
+    expect(result).to.equal("ok");
+    expect(tokens).to.deep.equal([undefined]);
+    expect(challengeInputs).to.have.length(0);
+    const el = statusEl();
+    expect(el.getAttribute("role")).to.equal("status");
+    expect(el.getAttribute("aria-busy")).to.equal("false");
+    expect(el.textContent).to.equal("");
+    expect(el.style.position).to.equal("absolute");
   });
 
-  it("upgrades preloaded challenge when id escalates difficulty", async () => {
-    const lowChallenge: CaptchaChallenge = {
-      ...sampleChallenge,
-      challengeToken: "low.sig",
-      difficulty: 6,
-    };
-    const highChallenge: CaptchaChallenge = {
-      ...sampleChallenge,
-      challengeToken: "high.sig",
-      difficulty: 9,
-    };
+  it("solves and retries on thrown errors, then solves upfront", async () => {
+    const { run, challengeInputs } = renderHarness();
+    const tokens: Array<string | undefined> = [];
+    await rtl.act(async () => {
+      await run((token) => {
+        tokens.push(token);
+        return token
+          ? Promise.resolve("ok")
+          : Promise.reject(new Error(captchaRequiredMessage));
+      });
+    });
 
-    const queryStatus = ({ id }: { id: string | null }) => {
-      if (!id) {
-        return Promise.resolve({ required: true, challenge: lowChallenge });
+    expect(tokens).to.deep.equal([undefined, "challenge-1.sig.nonce"]);
+    expect(challengeInputs).to.deep.equal([
+      { scope: "auth", idType: "email", id: "user@example.com" },
+    ]);
+
+    // The server already demanded CAPTCHA, so skip the wasted round trip.
+    await rtl.act(async () => {
+      await run((token) => {
+        tokens.push(token);
+        return Promise.resolve("ok");
+      });
+    });
+    expect(tokens[2]).to.equal("challenge-2.sig.nonce");
+  });
+
+  it("retries when a result indicates a CAPTCHA failure", async () => {
+    const { run } = renderHarness();
+    const tokens: Array<string | undefined> = [];
+    let result: { error: string | null } | undefined;
+    await rtl.act(async () => {
+      result = await run(
+        (token) => {
+          tokens.push(token);
+          return Promise.resolve({
+            error: token ? null : captchaInvalidMessage,
+          });
+        },
+        (r) => isCaptchaErrorMessage(r.error),
+      );
+    });
+
+    expect(result).to.deep.equal({ error: null });
+    expect(tokens).to.deep.equal([undefined, "challenge-1.sig.nonce"]);
+  });
+
+  it("stops after the max number of solves and reports an error", async () => {
+    const { run, statusEl, solved } = renderHarness();
+    let attempts = 0;
+    let result: { error: string } | undefined;
+    await rtl.act(async () => {
+      result = await run(
+        () => {
+          attempts += 1;
+          return Promise.resolve({ error: captchaRequiredMessage });
+        },
+        (r) => isCaptchaErrorMessage(r.error),
+      );
+    });
+
+    expect(result).to.deep.equal({ error: captchaRequiredMessage });
+    expect(solved).to.have.length(mod.maxCaptchaSolvesPerRun);
+    expect(attempts).to.equal(mod.maxCaptchaSolvesPerRun + 1);
+    expect(statusEl().textContent).to.contain("安全验证失败，请重试。");
+
+    // Thrown CAPTCHA errors are rethrown once solves are exhausted.
+    let err: unknown;
+    await rtl.act(async () => {
+      try {
+        await run(() => Promise.reject(new Error(captchaRequiredMessage)));
+      } catch (e) {
+        err = e;
       }
-      return Promise.resolve({ required: true, challenge: highChallenge });
-    };
-
-    function HookHarness() {
-      const [email, setEmail] = React.useState("");
-      const captcha = mod.useAdaptiveCaptcha({
-        scope: "auth",
-        idType: "email",
-        id: email,
-        isIdValid: email.includes("@"),
-        queryStatus,
-      });
-      return React.createElement(
-        chakra.ChakraProvider,
-        null,
-        React.createElement("input", {
-          "aria-label": "email",
-          value: email,
-          onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
-            setEmail(e.target.value),
-        }),
-        React.createElement(
-          "div",
-          { "data-testid": "token-state" },
-          captcha.captchaToken ?? "none",
-        ),
-        React.createElement(mod.default, {
-          required: captcha.required,
-          challenge: captcha.challenge,
-          resetKey: captcha.resetKey,
-          onVerified: captcha.setCaptchaToken,
-          requestFreshChallenge: captcha.requestFreshChallenge,
-        }),
-      );
-    }
-
-    const { findByTestId, getByLabelText, getByTestId } = rtl.render(
-      React.createElement(HookHarness),
-    );
-
-    const trigger = await findByTestId("login-captcha-trigger");
-    rtl.fireEvent.click(trigger);
-    await findByTestId("login-captcha-verified");
-    expect(
-      getByTestId("token-state").textContent?.startsWith("low.sig."),
-    ).to.equal(true);
-
-    // Entering an escalated target email must invalidate the solved low token
-    // and reset the widget with the higher-difficulty challenge.
-    rtl.fireEvent.change(getByLabelText("email"), {
-      target: { value: "escalated@example.com" },
     });
-
-    const resetTrigger = await findByTestId("login-captcha-trigger");
-    expect(getByTestId("token-state").textContent).to.equal("none");
-
-    rtl.fireEvent.click(resetTrigger);
-    await findByTestId("login-captcha-verified");
-    expect(
-      getByTestId("token-state").textContent?.startsWith("high.sig."),
-    ).to.equal(true);
+    expect((err as Error).message).to.equal(captchaRequiredMessage);
   });
 
-  it("keeps solved token across expired prop and status polls", async () => {
-    const expiredChallenge: CaptchaChallenge = {
-      ...sampleChallenge,
-      challengeToken: "expired.sig",
-      expiresAt: Date.now() - 1000,
-    };
-    const freshChallenge: CaptchaChallenge = {
-      ...sampleChallenge,
-      challengeToken: "fresh.sig",
-      difficulty: 6,
-      expiresAt: Date.now() + 5 * 60 * 1000,
-    };
-
-    const queryStatus = () =>
-      Promise.resolve({ required: true, challenge: freshChallenge });
-    const createChallenge = () => Promise.resolve(freshChallenge);
-
-    function RaceHarness() {
-      const [pollTick, setPollTick] = React.useState(0);
-      const captcha = mod.useAdaptiveCaptcha({
-        scope: "auth",
-        idType: "email",
-        id: pollTick > 0 ? "same@example.com" : "",
-        isIdValid: pollTick > 0,
-        queryStatus,
-        createChallenge,
-      });
-      return React.createElement(
-        chakra.ChakraProvider,
-        null,
-        React.createElement(
-          "button",
-          {
-            type: "button",
-            "aria-label": "trigger-poll",
-            onClick: () => setPollTick((n) => n + 1),
-          },
-          "poll",
-        ),
-        React.createElement(
-          "div",
-          { "data-testid": "race-token" },
-          captcha.captchaToken ?? "none",
-        ),
-        React.createElement(mod.default, {
-          required: true,
-          challenge: captcha.challenge ?? expiredChallenge,
-          resetKey: captcha.resetKey,
-          onVerified: captcha.setCaptchaToken,
-          requestFreshChallenge: captcha.requestFreshChallenge,
-        }),
-      );
-    }
-
-    const { findByTestId, getByLabelText, getByTestId } = rtl.render(
-      React.createElement(RaceHarness),
-    );
-
-    // Click immediately while challenge prop is still `expiredChallenge`:
-    // requestFreshChallenge fetches `freshChallenge`, and solvedExpiresAt must
-    // use `freshChallenge.expiresAt` rather than expiring immediately.
-    rtl.fireEvent.click(getByTestId("login-captcha-trigger"));
-    await findByTestId("login-captcha-verified");
-    const solvedTok = getByTestId("race-token").textContent;
-    expect(solvedTok?.startsWith("fresh.sig.")).to.equal(true);
-
-    // Passive same-difficulty getStatus poll must preserve the solved token.
-    rtl.fireEvent.click(getByLabelText("trigger-poll"));
-    await new Promise((r) => setTimeout(r, 260));
-    expect(getByTestId("race-token").textContent).to.equal(solvedTok);
+  it("does not retry non-CAPTCHA errors", async () => {
+    const { run, statusEl, challengeInputs } = renderHarness();
+    let err: unknown;
+    await rtl.act(async () => {
+      try {
+        await run(() => Promise.reject(new Error("密码错误")));
+      } catch (e) {
+        err = e;
+      }
+    });
+    expect((err as Error).message).to.equal("密码错误");
+    expect(challengeInputs).to.have.length(0);
+    expect(statusEl().textContent).to.equal("");
   });
 
-  it("preserves verified UI across remount and expires in hook", async () => {
-    // Mint expiresAt dynamically on each status/challenge fetch so the 200ms
-    // initial status debounce does not consume the token's remaining lifetime.
-    // The controller expires tokens 2000ms early, leaving a generous ~1500ms
-    // margin for solving and remounting even on a slow CI runner.
-    const mintShortChallenge = (): CaptchaChallenge => ({
-      ...sampleChallenge,
-      challengeToken: "short.sig",
-      difficulty: 6,
-      expiresAt: Date.now() + 3500,
+  it("reports an error when the challenge cannot be fetched", async () => {
+    const { run, statusEl } = renderHarness({
+      createChallenge: () => Promise.reject(new Error("network down")),
+    });
+    let err: unknown;
+    await rtl.act(async () => {
+      try {
+        await run((token) =>
+          token
+            ? Promise.resolve("ok")
+            : Promise.reject(new Error(captchaRequiredMessage)),
+        );
+      } catch (e) {
+        err = e;
+      }
+    });
+    expect((err as Error).message).to.equal("network down");
+    expect(statusEl().textContent).to.contain("安全验证失败，请重试。");
+  });
+
+  it("shows a busy live region while solving", async () => {
+    const pendingSolve = deferred<string>();
+    const { run, statusEl } = renderHarness({
+      solveFn: () => pendingSolve.promise,
     });
 
-    const seenIds: Array<string | null> = [];
-    const queryStatus = ({ id }: { id: string | null }) => {
-      seenIds.push(id);
-      return Promise.resolve({
-        required: true,
-        challenge: mintShortChallenge(),
+    const running = run((token) =>
+      token
+        ? Promise.resolve("ok")
+        : Promise.reject(new Error(captchaRequiredMessage)),
+    );
+    await rtl.waitFor(() => {
+      expect(statusEl().getAttribute("aria-busy")).to.equal("true");
+    });
+    expect(statusEl().textContent).to.contain("正在进行安全验证...");
+    expect(statusEl().style.position).to.equal("");
+
+    let result = "";
+    await rtl.act(async () => {
+      pendingSolve.resolve("solved-token");
+      result = await running;
+    });
+    expect(result).to.equal("ok");
+    expect(statusEl().getAttribute("aria-busy")).to.equal("false");
+    expect(statusEl().textContent).to.equal("");
+  });
+
+  it("solves real Proof-of-Work challenges by default", async () => {
+    const { run } = renderHarness({ solveFn: solveCaptchaChallenge });
+    const tokens: Array<string | undefined> = [];
+    await rtl.act(async () => {
+      await run((token) => {
+        tokens.push(token);
+        return token
+          ? Promise.resolve("ok")
+          : Promise.reject(new Error(captchaRequiredMessage));
       });
-    };
-    const createChallenge = () => Promise.resolve(mintShortChallenge());
-
-    function RemountHarness() {
-      const [showWidget, setShowWidget] = React.useState(true);
-      const [currentId, setCurrentId] = React.useState("remount@example.com");
-      const captcha = mod.useAdaptiveCaptcha({
-        scope: "auth",
-        idType: "email",
-        id: currentId,
-        isIdValid: true,
-        queryStatus,
-        createChallenge,
-      });
-      return React.createElement(
-        chakra.ChakraProvider,
-        null,
-        React.createElement(
-          "button",
-          {
-            type: "button",
-            "aria-label": "toggle-mount",
-            onClick: () => setShowWidget((v) => !v),
-          },
-          "toggle",
-        ),
-        React.createElement(
-          "button",
-          {
-            type: "button",
-            "aria-label": "set-oversized-id",
-            onClick: () => setCurrentId(`${"a".repeat(350)}@example.com`),
-          },
-          "oversize",
-        ),
-        React.createElement(
-          "div",
-          { "data-testid": "hook-token" },
-          captcha.captchaToken ?? "none",
-        ),
-        showWidget
-          ? React.createElement(mod.default, {
-              required: captcha.required,
-              challenge: captcha.challenge,
-              isVerified: Boolean(captcha.captchaToken),
-              resetKey: captcha.resetKey,
-              onVerified: captcha.setCaptchaToken,
-              requestFreshChallenge: captcha.requestFreshChallenge,
-            })
-          : null,
-      );
-    }
-
-    const { findByTestId, getByLabelText, getByTestId, queryByTestId } =
-      rtl.render(React.createElement(RemountHarness));
-
-    const trigger = await findByTestId("login-captcha-trigger");
-    rtl.fireEvent.click(trigger);
-    await findByTestId("login-captcha-verified");
+    });
+    const token = tokens[1];
+    expect(token?.startsWith("challenge-1.sig.")).to.equal(true);
+    const nonce = token!.split(".").pop()!;
     expect(
-      getByTestId("hook-token").textContent?.startsWith("short.sig."),
+      verifyProofOfWork(
+        sampleChallenge.salt,
+        nonce,
+        sampleChallenge.difficulty,
+      ),
     ).to.equal(true);
-
-    // Unmount and immediately remount before pre-expiry: widget must render
-    // as verified.
-    rtl.fireEvent.click(getByLabelText("toggle-mount"));
-    expect(queryByTestId("login-captcha-verified")).to.equal(null);
-    rtl.fireEvent.click(getByLabelText("toggle-mount"));
-    expect(queryByTestId("login-captcha-verified")).to.not.equal(null);
-
-    // Unmount again and let the controller's pre-expiry timer fire while the
-    // widget is unmounted: token must clear and remount back in idle state.
-    rtl.fireEvent.click(getByLabelText("toggle-mount"));
-    await rtl.waitFor(
-      () => expect(getByTestId("hook-token").textContent).to.equal("none"),
-      { timeout: 5000 },
-    );
-
-    rtl.fireEvent.click(getByLabelText("toggle-mount"));
-    expect(queryByTestId("login-captcha-trigger")).to.not.equal(null);
-
-    // Oversized >320-char email must clamp to id: null during status polling.
-    const seenBefore = seenIds.length;
-    rtl.fireEvent.click(getByLabelText("set-oversized-id"));
-    await rtl.waitFor(
-      () => {
-        expect(seenIds.length).to.be.greaterThan(seenBefore);
-        expect(seenIds[seenIds.length - 1]).to.equal(null);
-      },
-      { timeout: 3000 },
-    );
   });
 });

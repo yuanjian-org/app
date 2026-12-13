@@ -22,7 +22,7 @@ import {
 import { EmailIcon, LockIcon, ViewIcon, ViewOffIcon } from "@chakra-ui/icons";
 import { InputRightElement, IconButton } from "@chakra-ui/react";
 import { signIn } from "next-auth/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/router";
 import { GetServerSideProps } from "next";
 import { isValidEmail } from "shared/strings/isValidEmail";
@@ -52,7 +52,7 @@ import { loginCallbackUrl } from "shared/loginUrl";
 import T from "components/T";
 import getI18nProps from "components/getI18nProps";
 import LoginCaptcha, { useAdaptiveCaptcha } from "components/LoginCaptcha";
-import { isCaptchaErrorMessage } from "shared/captcha";
+import { authTooFrequentMessage, isCaptchaErrorMessage } from "shared/captcha";
 
 function useCallbackUrl() {
   const router = useRouter();
@@ -96,6 +96,13 @@ export default function Page({ wechatQRAppId, ssoEnabled }: ServerSideProps) {
 function formatSignInError(err: unknown) {
   console.log("Error during sign-in", err);
   return `糟糕，登录时发生系统错误，请联系客服：${String(err)}`;
+}
+
+/** Returns server security errors that are safe to show verbatim. */
+function securityErrorMessage(error: string | null | undefined) {
+  if (!error) return undefined;
+  if (error.includes(authTooFrequentMessage)) return authTooFrequentMessage;
+  return isCaptchaErrorMessage(error) ? error : undefined;
 }
 
 function toastSignInError(err: unknown) {
@@ -277,80 +284,72 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
   const [id, setId] = useState<string>("");
   const [reset, setReset] = useState<boolean>(false);
   const [resetState, setResetState] = useState<IdTokenInputsState>();
-  const [otpRefreshKey, setOtpRefreshKey] = useState(0);
   const [password, setPassword] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  // Guards against double submission (e.g. repeated Enter presses), which
+  // would otherwise race two requests for the same account.
+  const submittingRef = useRef(false);
 
-  const isIdFormatValid = (val: string) =>
-    idType === "email" ? isValidEmail(val) : isValidPhone(val);
-
-  const activeId = reset ? (resetState?.id ?? "") : id;
-  const isActiveIdValid = isIdFormatValid(activeId);
-  const hasResetToken = (resetState?.token.length ?? 0) > 0;
-  const isAuthCaptchaEligible = !reset || (hasResetToken && isActiveIdValid);
   const captcha = useAdaptiveCaptcha({
     scope: "auth",
     idType,
-    id: activeId,
-    isIdValid: isActiveIdValid,
-    enabled: isAuthCaptchaEligible,
+    id: reset ? (resetState?.id ?? "") : id,
   });
 
-  const showAuthCaptcha = isAuthCaptchaEligible && captcha.required;
-  const isValidCredentials =
-    isValidPassword(password) &&
-    (reset ? !!resetState?.isValid : isIdFormatValid(id));
   const isValidInput =
-    isValidCredentials && (!showAuthCaptcha || Boolean(captcha.captchaToken));
+    isValidPassword(password) &&
+    (reset
+      ? !!resetState?.isValid
+      : idType === "email"
+        ? isValidEmail(id)
+        : isValidPhone(id));
 
   const submit = async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setIsLoading(true);
     try {
       if (reset) await doReset();
       else await doSignIn();
     } finally {
+      submittingRef.current = false;
       setIsLoading(false);
     }
   };
 
   const doReset = async () => {
     invariant(resetState?.isValid, "resetState is invalid");
-    try {
-      await trpc.idTokens.resetPassword.mutate({
+    await captcha.run((captchaToken) =>
+      trpc.idTokens.resetPassword.mutate({
         idType,
         id: resetState.id,
         token: resetState.token,
         password,
-        ...(captcha.captchaToken ? { captchaToken: captcha.captchaToken } : {}),
-      });
-      setId(resetState.id);
-      setReset(false);
-      setResetState(undefined);
-      setPassword("");
-      await captcha.refreshStatus();
-      toast.success("密码重置成功，请使用新密码登录。");
-    } catch (err) {
-      setOtpRefreshKey((k) => k + 1);
-      const errMsg = err instanceof Error ? err.message : undefined;
-      if (isCaptchaErrorMessage(errMsg)) {
-        await captcha.forceRequire();
-      } else {
-        await captcha.refreshStatus();
-      }
-    }
+        ...(captchaToken ? { captchaToken } : {}),
+      }),
+    );
+    setId(resetState.id);
+    setReset(false);
+    setResetState(undefined);
+    setPassword("");
+    toast.success("密码重置成功，请使用新密码登录。");
   };
 
   const doSignIn = async () => {
     try {
-      const res = await signIn("id-password", {
-        idType,
-        id,
-        password,
-        ...(captcha.captchaToken ? { captchaToken: captcha.captchaToken } : {}),
-        callbackUrl,
-        // Display errors on the same page
-        redirect: false,
-      });
+      const res = await captcha.run(
+        (captchaToken) =>
+          signIn("id-password", {
+            idType,
+            id,
+            password,
+            ...(captchaToken ? { captchaToken } : {}),
+            callbackUrl,
+            // Display errors on the same page
+            redirect: false,
+          }),
+        (r) => isCaptchaErrorMessage(r?.error),
+      );
       if (!res || res.error) {
         console.log("Login failed. res:", res);
         if (res?.error === "CredentialsSignin") {
@@ -359,13 +358,10 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
               ? "登录失败，请检查手机号和密码。"
               : "登录失败，请检查邮箱和密码。",
           );
-          await captcha.refreshStatus();
-        } else if (res && isCaptchaErrorMessage(res.error)) {
-          toast.error(res.error);
-          await captcha.forceRequire();
+        } else if (securityErrorMessage(res?.error)) {
+          toast.error(securityErrorMessage(res?.error));
         } else {
           toastSignInError(res?.error);
-          await captcha.refreshStatus();
         }
       } else {
         // Redirect manually as we disabled next-auth redirect above.
@@ -373,18 +369,13 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
       }
     } catch (err) {
       toastSignInError(err);
-      await captcha.refreshStatus();
     }
   };
 
   return (
     <VStack spacing={sectionSpacing} my={sectionSpacing}>
       {reset ? (
-        <IdTokenInputs
-          idType={idType}
-          onStateChange={setResetState}
-          statusRefreshKey={otpRefreshKey}
-        />
+        <IdTokenInputs idType={idType} onStateChange={setResetState} />
       ) : idType === "email" ? (
         <EmailInput value={id} onChange={setId} />
       ) : (
@@ -413,16 +404,7 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
         submit={submit}
       />
 
-      {showAuthCaptcha && (
-        <LoginCaptcha
-          required={captcha.required}
-          challenge={captcha.challenge}
-          isVerified={Boolean(captcha.captchaToken)}
-          resetKey={captcha.resetKey}
-          onVerified={captcha.setCaptchaToken}
-          requestFreshChallenge={captcha.requestFreshChallenge}
-        />
-      )}
+      <LoginCaptcha status={captcha.status} />
 
       <HStack w="full" spacing={4}>
         <Link
@@ -540,65 +522,53 @@ function IdTokenPanel({ idType }: { idType: IdType }) {
   const callbackUrl = useCallbackUrl();
 
   const [state, setState] = useState<IdTokenInputsState>();
-  const [otpRefreshKey, setOtpRefreshKey] = useState(0);
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const submittingRef = useRef(false);
 
-  const currentId = state?.id ?? "";
-  const isCurrentIdValid =
-    idType === "phone" ? isValidPhone(currentId) : isValidEmail(currentId);
-
-  const hasEnteredToken = (state?.token.length ?? 0) > 0;
-  const isTokenComplete = Boolean(state?.isValid);
-  const isAuthCaptchaEligible = hasEnteredToken && isCurrentIdValid;
   const captcha = useAdaptiveCaptcha({
     scope: "auth",
     idType,
-    id: currentId,
-    isIdValid: isCurrentIdValid,
-    enabled: isAuthCaptchaEligible,
+    id: state?.id ?? "",
   });
-
-  const showAuthCaptcha = isAuthCaptchaEligible && captcha.required;
-  const canSubmit =
-    isTokenComplete && (!showAuthCaptcha || Boolean(captcha.captchaToken));
 
   const submit = async () => {
     invariant(state?.isValid, "state is invalid");
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setIsLoading(true);
     try {
-      const res = await signIn("id-token", {
-        idType,
-        id: state.id,
-        token: state.token,
-        ...(captcha.captchaToken ? { captchaToken: captcha.captchaToken } : {}),
-        callbackUrl,
-        // Display errors on the same page
-        redirect: false,
-      });
+      const res = await captcha.run(
+        (captchaToken) =>
+          signIn("id-token", {
+            idType,
+            id: state.id,
+            token: state.token,
+            ...(captchaToken ? { captchaToken } : {}),
+            callbackUrl,
+            // Display errors on the same page
+            redirect: false,
+          }),
+        (r) => isCaptchaErrorMessage(r?.error),
+      );
       if (!res || res.error) {
         console.log("Login failed. res:", res);
-        setOtpRefreshKey((k) => k + 1);
         if (res?.error === "CredentialsSignin") {
           toast.error(
             `登录失败，请检查${idType === "phone" ? "手机号" : "邮箱"}和验证码。`,
           );
-          await captcha.refreshStatus();
-        } else if (res && isCaptchaErrorMessage(res.error)) {
-          toast.error(res.error);
-          await captcha.forceRequire();
+        } else if (securityErrorMessage(res?.error)) {
+          toast.error(securityErrorMessage(res?.error));
         } else {
           toastSignInError(res?.error);
-          await captcha.refreshStatus();
         }
       } else {
         // Redirect manually as we disabled next-auth redirect above.
         if (callbackUrl !== "/") window.location.href = callbackUrl;
       }
     } catch (err) {
-      setOtpRefreshKey((k) => k + 1);
       toastSignInError(err);
-      await captcha.refreshStatus();
     } finally {
+      submittingRef.current = false;
       setIsLoading(false);
     }
   };
@@ -606,25 +576,12 @@ function IdTokenPanel({ idType }: { idType: IdType }) {
   return (
     <>
       <VStack spacing={sectionSpacing} my={sectionSpacing}>
-        <IdTokenInputs
-          idType={idType}
-          onStateChange={setState}
-          statusRefreshKey={otpRefreshKey}
-        />
-        {showAuthCaptcha && (
-          <LoginCaptcha
-            required={captcha.required}
-            challenge={captcha.challenge}
-            isVerified={Boolean(captcha.captchaToken)}
-            resetKey={captcha.resetKey}
-            onVerified={captcha.setCaptchaToken}
-            requestFreshChallenge={captcha.requestFreshChallenge}
-          />
-        )}
+        <IdTokenInputs idType={idType} onStateChange={setState} />
+        <LoginCaptcha status={captcha.status} />
         <Button
           variant="brand"
           width="full"
-          isDisabled={!canSubmit}
+          isDisabled={!state?.isValid}
           isLoading={isLoading}
           onClick={submit}
         >

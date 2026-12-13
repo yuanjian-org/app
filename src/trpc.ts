@@ -10,6 +10,7 @@ import { observable } from "@trpc/server/observable";
 import { toast } from "react-toastify";
 import { createTRPCNext } from "@trpc/next";
 import getBaseUrl from "shared/getBaseUrl";
+import { isCaptchaErrorMessage } from "shared/captcha";
 
 /**
  * Show toasts on all TRPC errors.
@@ -26,10 +27,13 @@ const errorToastLink: TRPCLink<ApiRouter> = () => {
         error(err: TRPCClientError<ApiRouter>) {
           console.log("TRPC got an error:", err);
 
-          // Assume UI will manually handle this error. Callers may also opt
-          // out via `context: { skipErrorToast: true }`, e.g. for passive
-          // background polling.
-          if (err.data?.code !== "CONFLICT" && !op.context.skipErrorToast) {
+          // Assume UI will manually handle this error. CAPTCHA errors are
+          // handled automatically by useAdaptiveCaptcha(), which solves a
+          // challenge and retries.
+          if (
+            err.data?.code !== "CONFLICT" &&
+            !isCaptchaErrorMessage(err.message)
+          ) {
             // When Vercel's gateway times oute (504), it inserts the following
             // text in the response body which TRPC simply can't parse. When
             // this happens, TRPC also doesn't give us the HTTP status code.

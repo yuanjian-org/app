@@ -67,30 +67,6 @@ describe("ip() middleware", () => {
     // kicks in
     expect(next.firstCall.args[0].ctx.ip).to.equal("10.0.0.5");
   });
-
-  it("skips logging when log is false but still resolves the IP", async () => {
-    process.env.TRUSTED_PROXIES = "loopback";
-    type MiddlewareFn = (opts: {
-      ctx: unknown;
-      next: sinon.SinonStub;
-    }) => Promise<unknown>;
-    const mw = ip({ log: false }) as unknown as {
-      _middlewares: MiddlewareFn[];
-    };
-    const logStub = sinon.stub(console, "log");
-    const next = sinon.stub().resolves({ ok: true });
-    const ctx = {
-      req: {
-        headers: { "x-forwarded-for": "203.0.113.9" },
-        connection: { remoteAddress: "127.0.0.1" },
-      },
-    };
-
-    await mw._middlewares[0]({ ctx, next });
-
-    expect(logStub.callCount).to.equal(0);
-    expect(next.firstCall.args[0].ctx.ip).to.equal("203.0.113.9");
-  });
 });
 
 describe("resolveClientIp", () => {

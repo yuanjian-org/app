@@ -6,6 +6,8 @@ import db from "./database/db";
 import captchaRouter from "./routes/captcha";
 import { purgeOldData } from "./routes/purgeOldData";
 import {
+  authIpHardLimit,
+  authTooFrequentMessage,
   baseCaptchaDifficulty,
   captchaWindowMs,
   clearTargetAuthFailures,
@@ -18,14 +20,34 @@ import {
   normalizeIp,
   recordAuthFailure,
   recordOtpSendAttempt,
-  recordPasswordFailure,
+  reservePasswordLockoutSlot,
   verifyAndConsumeCaptchaToken,
 } from "./captcha";
 import {
   captchaInvalidMessage,
   captchaRequiredMessage,
+  isCaptchaErrorMessage,
   solveCaptchaChallenge,
 } from "shared/captcha";
+
+/**
+ * Mirrors how the id-password provider records a wrong password: reserve a
+ * password-lockout slot (after CAPTCHA), then record the auth failure.
+ */
+async function recordWrongPassword(params: {
+  ip?: string;
+  idType: "email" | "phone";
+  id: string;
+  nowMs?: number;
+}): Promise<void> {
+  await reservePasswordLockoutSlot({
+    idType: params.idType,
+    id: params.id,
+    captchaVerified: true,
+    nowMs: params.nowMs,
+  });
+  await recordAuthFailure(params);
+}
 
 describe("api/captcha", function () {
   this.timeout(15000);
@@ -66,7 +88,7 @@ describe("api/captcha", function () {
     expect(initial.targetPasswordFailures).to.equal(0);
 
     // 1st password failure triggers base PoW CAPTCHA and increments lockout.
-    await recordPasswordFailure({ ip, idType: "email", id: email });
+    await recordWrongPassword({ ip, idType: "email", id: email });
     const afterFirst = await getCaptchaRequirement({
       scope: "auth",
       idType: "email",
@@ -99,7 +121,7 @@ describe("api/captcha", function () {
     expect(otherAccountReq.targetPasswordFailures).to.equal(0);
 
     // 3rd failure escalates to harder PoW difficulty.
-    await recordPasswordFailure({ ip, idType: "email", id: normalizedEmail });
+    await recordWrongPassword({ ip, idType: "email", id: normalizedEmail });
     const escalated = await getCaptchaRequirement({
       scope: "auth",
       ip,
@@ -120,7 +142,7 @@ describe("api/captcha", function () {
       `pwd-lockout:id:email:${email}`,
     );
 
-    await recordPasswordFailure({ ip, idType: "email", id: email });
+    await recordWrongPassword({ ip, idType: "email", id: email });
     await clearTargetAuthFailures("email", email);
 
     // Target account from a clean IP has both CAPTCHA and lockout cleared.
@@ -147,7 +169,7 @@ describe("api/captcha", function () {
     const ip = `198.51.100.${Math.floor(Math.random() * 200) + 10}`;
     createdKeys.push(`auth:ip:${ip}`);
 
-    await recordPasswordFailure({ ip, idType: "email", id: hugeId });
+    await recordWrongPassword({ ip, idType: "email", id: hugeId });
     const req = await getCaptchaRequirement({
       scope: "auth",
       ip,
@@ -164,7 +186,7 @@ describe("api/captcha", function () {
     const t0 = Date.now() - captchaWindowMs - 1000;
 
     for (let i = 0; i < 4; i++) {
-      await recordPasswordFailure({ idType: "email", id: email, nowMs: t0 });
+      await recordWrongPassword({ idType: "email", id: email, nowMs: t0 });
     }
 
     const afterExpiry = await getCaptchaRequirement({
@@ -176,7 +198,7 @@ describe("api/captcha", function () {
     expect(afterExpiry.targetPasswordFailures).to.equal(0);
 
     // First failure in a new window resets count to 1 (base PoW, not 5).
-    await recordPasswordFailure({ idType: "email", id: email });
+    await recordWrongPassword({ idType: "email", id: email });
     const firstInNewWindow = await getCaptchaRequirement({
       scope: "auth",
       idType: "email",
@@ -283,7 +305,7 @@ describe("api/captcha", function () {
     }
   });
 
-  it("serves captcha.getStatus and captcha.createChallenge", async () => {
+  it("serves captcha.createChallenge at the required difficulty", async () => {
     const email = `route-${randomUUID()}@example.com`;
     const ip = `203.0.113.${Math.floor(Math.random() * 200) + 10}`;
     createdKeys.push(`auth:ip:${ip}`, `auth:id:email:${email}`);
@@ -296,24 +318,13 @@ describe("api/captcha", function () {
       res: {},
     } as never);
 
-    const initial = await caller.getStatus({
-      scope: "auth",
-      idType: "email",
-      id: email,
-    });
-    expect(initial.required).to.equal(false);
-    expect(initial.challenge).to.equal(null);
-
     await recordAuthFailure({ ip, idType: "email", id: email });
-
-    const active = await caller.getStatus({
+    const baseChallenge = await caller.createChallenge({
       scope: "auth",
       idType: "email",
       id: email,
     });
-    expect(active.required).to.equal(true);
-    expect(active.challenge).to.not.equal(null);
-    expect(active.challenge!.difficulty).to.equal(baseCaptchaDifficulty);
+    expect(baseChallenge.difficulty).to.equal(baseCaptchaDifficulty);
 
     // Two more failures reach 3 total and escalate PoW difficulty.
     await recordAuthFailure({ ip, idType: "email", id: email });
@@ -491,5 +502,41 @@ describe("api/captcha", function () {
       ip: `${prefix}:dead:beef:0:2`,
     });
     expect(rotated.required).to.equal(true);
+  });
+
+  it("enforces the hard per-IP auth cap even with a valid token", async () => {
+    const ip = `198.18.${Math.floor(Math.random() * 250)}.${
+      Math.floor(Math.random() * 250) + 1
+    }`;
+    const key = `auth:ip:${ip}`;
+    createdKeys.push(key);
+    await recordAuthFailure({ ip });
+    await db.LoginAttempt.update(
+      { count: authIpHardLimit },
+      { where: { key } },
+    );
+
+    const ctx = { scope: "auth" as const, ip };
+    const { difficulty } = await getCaptchaRequirement(ctx);
+    const challenge = createCaptchaChallenge(difficulty);
+    createdChallengeIds.push(challenge.challengeToken.split(".")[0]);
+    const solved = await solveCaptchaChallenge(challenge);
+
+    let err: Error | undefined;
+    try {
+      await enforceCaptchaIfRequired(ctx, solved);
+    } catch (e) {
+      err = e as Error;
+    }
+    expect(err?.message).to.equal(authTooFrequentMessage);
+    expect(isCaptchaErrorMessage(authTooFrequentMessage)).to.equal(false);
+
+    // Just below the cap, the same (still unconsumed) token is accepted.
+    await db.LoginAttempt.update(
+      { count: authIpHardLimit - 1 },
+      { where: { key } },
+    );
+    const result = await enforceCaptchaIfRequired(ctx, solved);
+    expect(result.captchaVerified).to.equal(true);
   });
 });

@@ -15,7 +15,7 @@ import {
   InputRightAddon,
   InputRightElement,
 } from "@chakra-ui/react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import trpc from "../trpc";
 import ModalWithBackdrop from "./ModalWithBackdrop";
 import { componentSpacing } from "theme/metrics";
@@ -25,11 +25,10 @@ import { accountPageTitle } from "pages/accounts/[userId]";
 import { useSession } from "next-auth/react";
 import ContactCustomerService from "./ContactCustomerService";
 import { tokenMinSendIntervalInSeconds, tokenLength } from "shared/token";
-import { isValidEmail } from "shared/strings/isValidEmail";
-import { isCaptchaErrorMessage } from "shared/captcha";
-import LoginCaptcha, { useAdaptiveCaptcha } from "./LoginCaptcha";
 import T from "components/T";
 import { useTranslation } from "next-i18next/pages";
+import { isValidEmail } from "shared/strings/isValidEmail";
+import LoginCaptcha, { useAdaptiveCaptcha } from "./LoginCaptcha";
 
 export function UstcStudentModals({
   userState,
@@ -125,30 +124,26 @@ export function UstcStudentValidationModal({
     isEmailPrefixValid && token.trim().length === tokenLength;
   const buttonWidth = "120px";
 
+  const sendingRef = useRef(false);
   const captcha = useAdaptiveCaptcha({
     scope: "otp-send",
     idType: "email",
     id: email,
-    isIdValid: isEmailPrefixValid,
-    enabled: countdown === 0,
   });
 
-  const showSendCaptcha = countdown === 0 && captcha.required;
-  const canSendToken =
-    isEmailPrefixValid &&
-    countdown === 0 &&
-    (!showSendCaptcha || Boolean(captcha.captchaToken));
-
   const sendToken = async () => {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
     setLoadingToken(true);
     try {
-      await trpc.idTokens.send.mutate({
-        idType: "email",
-        id: email,
-        ...(captcha.captchaToken ? { captchaToken: captcha.captchaToken } : {}),
-      });
+      await captcha.run((captchaToken) =>
+        trpc.idTokens.send.mutate({
+          idType: "email",
+          id: email,
+          ...(captchaToken ? { captchaToken } : {}),
+        }),
+      );
       toast.success("验证码已发送，请注意查收。");
-      captcha.clearAfterSuccess();
 
       setCountdown(tokenMinSendIntervalInSeconds);
 
@@ -161,14 +156,8 @@ export function UstcStudentValidationModal({
           return prev - 1;
         });
       }, 1000);
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : undefined;
-      if (isCaptchaErrorMessage(errMsg)) {
-        await captcha.forceRequire();
-      } else {
-        await captcha.refreshStatus();
-      }
     } finally {
+      sendingRef.current = false;
       setLoadingToken(false);
     }
   };
@@ -187,8 +176,6 @@ export function UstcStudentValidationModal({
       await update();
 
       toast.success(`验证成功。您现在可以享受专属功能了。`);
-    } catch {
-      await captcha.refreshStatus();
     } finally {
       setLoadingSubmit(false);
     }
@@ -215,16 +202,7 @@ export function UstcStudentValidationModal({
               </InputGroup>
             </FormControl>
 
-            {showSendCaptcha && (
-              <LoginCaptcha
-                required={captcha.required}
-                challenge={captcha.challenge}
-                isVerified={Boolean(captcha.captchaToken)}
-                resetKey={captcha.resetKey}
-                onVerified={captcha.setCaptchaToken}
-                requestFreshChallenge={captcha.requestFreshChallenge}
-              />
-            )}
+            <LoginCaptcha status={captcha.status} />
 
             <FormControl>
               <InputGroup>
@@ -238,7 +216,7 @@ export function UstcStudentValidationModal({
                 <InputRightElement w={buttonWidth}>
                   <Button
                     w={buttonWidth}
-                    isDisabled={!canSendToken}
+                    isDisabled={!isEmailPrefixValid || countdown > 0}
                     onClick={sendToken}
                     isLoading={loadingToken}
                   >

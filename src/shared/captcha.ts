@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const captchaRequiredMessage = "请先完成安全验证。";
 export const captchaInvalidMessage = "安全验证无效或已过期，请重新验证。";
+export const authTooFrequentMessage = "登录尝试过于频繁，请稍后再试。";
 export const maxTargetIdLength = 320;
 
 export const zCaptchaScope = z.enum(["auth", "otp-send"]);
@@ -16,12 +17,6 @@ export const zCaptchaChallenge = z.object({
   expiresAt: z.number(),
 });
 export type CaptchaChallenge = z.infer<typeof zCaptchaChallenge>;
-
-export const zCaptchaStatus = z.object({
-  required: z.boolean(),
-  challenge: zCaptchaChallenge.nullable(),
-});
-export type CaptchaStatus = z.infer<typeof zCaptchaStatus>;
 
 export function isCaptchaErrorMessage(message: unknown): message is string {
   if (typeof message !== "string") {
