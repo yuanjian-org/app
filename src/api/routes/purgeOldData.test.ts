@@ -228,34 +228,24 @@ describe("purgeOldData", () => {
       transaction,
     });
     expect(remaining.map((r) => r.id)).to.deep.equal([withinMonthSend.id]);
+  });
 
-    const expiredLift = await db.VerificationCodeLimitLift.create(
-      {
-        scope: "target",
-        channel: "sms",
-        subject: "+8613800138099",
-        window: "hour",
-        expiresAt: new Date(now - 2 * oneDay),
-      },
-      { transaction },
-    );
-    const activeLift = await db.VerificationCodeLimitLift.create(
-      {
-        scope: "target",
-        channel: "sms",
-        subject: "+8613800138098",
-        window: "day",
-        expiresAt: new Date(now + 3600 * 1000),
-      },
+  it("purges only expired VerificationCodeLimitLift rows", async () => {
+    const now = Date.now();
+    await db.VerificationCodeLimitLift.bulkCreate(
+      [
+        { key: "sms:hour", expiresAt: new Date(now - 1000) },
+        { key: "email:hour", expiresAt: new Date(now + 60000) },
+      ],
       { transaction },
     );
 
     await purgeOldData(transaction);
 
-    const remainingLifts = await db.VerificationCodeLimitLift.findAll({
-      where: { id: [expiredLift.id, activeLift.id] },
+    const remaining = await db.VerificationCodeLimitLift.findAll({
+      where: { key: ["sms:hour", "email:hour"] },
       transaction,
     });
-    expect(remainingLifts.map((r) => r.id)).to.deep.equal([activeLift.id]);
+    expect(remaining.map((r) => r.key)).to.deep.equal(["email:hour"]);
   });
 });

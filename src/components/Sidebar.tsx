@@ -62,7 +62,6 @@ import { UnreadTasksRedDot, UnreadKudosBlueDot } from "./unread";
 import { RiCustomerServiceFill } from "react-icons/ri";
 import { Features } from "shared/Features";
 import { getTransactionalMentorsPageTitle } from "pages/mentors";
-import { verificationLimitAdminRoles } from "shared/VerificationCodeLimits";
 import T from "components/T";
 export const desktopSidebarWidth = "240px";
 export const sidebarContentMarginTop = 10;
@@ -157,7 +156,7 @@ const managerDropdownMenuItems: DropdownMenuItem[] = [
   {
     name: "验证码配额",
     action: "/verification-limits",
-    roles: verificationLimitAdminRoles,
+    roles: ["UserAdmin", "MentorshipAdmin"],
   },
   {
     name: "全局设置",

@@ -1,34 +1,45 @@
-import { Op, QueryTypes, Transaction, UniqueConstraintError } from "sequelize";
+import { Op, QueryTypes, Transaction } from "sequelize";
+import { z } from "zod";
 import db from "./database/db";
 import sequelize from "./database/sequelize";
 import { generalBadRequestError } from "./errors";
-import { isValidIpBucket, normalizeIp } from "./ip";
+import { normalizeIp } from "./ip";
 import { notifyRolesIgnoreError } from "./notify";
 import getBaseUrl from "../shared/getBaseUrl";
 import { IdType } from "../shared/IdType";
 import { chinaPhonePrefix } from "../shared/strings/chinaPhonePrefix";
-import { isValidEmail } from "../shared/strings/isValidEmail";
-import { isValidPhone } from "../shared/strings/isValidPhone";
-import {
-  IpLimitUsage,
-  SiteWideLimitScope,
-  SiteWideLimitUsage,
-  SlidingWindowLimit,
-  TargetLimitUsage,
-  TargetLimitUser,
-  VerificationLimitChannel,
-  VerificationLimitDashboard,
-  VerificationLimitMutationInput,
-  VerificationLimitScope,
-  VerificationLimitWindow,
-  VerificationWindowUsage,
-  isWindowSupportedForScope,
-  verificationCodeLimits,
-  verificationLimitWindowMs,
-} from "../shared/VerificationCodeLimits";
 
-export { verificationCodeLimits };
-export type SiteWideScope = SiteWideLimitScope;
+type SlidingWindowLimit = {
+  hour: number;
+  day: number;
+  month?: number;
+};
+
+type LimitChannel = "sms" | "email";
+type LimitWindowName = "hour" | "day" | "month";
+
+/**
+ * Limits on user-initiated verification code (OTP) sends, protecting the SMS
+ * and email quotas from being exhausted by attackers. Outbound system
+ * notifications are neither limited nor counted. Windows are sliding: "hour"
+ * is the last 60 minutes, "day" is the last 24 hours, and "month" is the last
+ * 30 days.
+ */
+export const verificationCodeLimits = {
+  // Per phone number or email address. Stops flooding a single victim.
+  perTarget: { hour: 5, day: 10 },
+  // Per client IP (IPv6 bucketed by /64), tracked independently for SMS and
+  // email so shared campus or office NATs are tolerated and email traffic
+  // cannot block SMS verification (or vice versa).
+  perIp: { hour: 20, day: 50 },
+  // Site-wide, for SMS to non-China numbers, which cost more and are a
+  // common target of SMS pumping fraud.
+  internationalSms: { hour: 10, day: 30 },
+  // Site-wide, per channel. Bounds the worst-case cost of a distributed
+  // attack using many IPs and many phone numbers or addresses.
+  sms: { hour: 100, day: 200, month: 300 },
+  email: { hour: 100, day: 200, month: 300 },
+} as const;
 
 export const verificationCodeTooFrequentMessage =
   "验证码发送过于频繁，请稍后再试。";
@@ -39,6 +50,8 @@ export function targetLimitMessage(idType: IdType): string {
   const label = idType === "phone" ? "手机号" : "邮箱";
   return `该${label}的验证码发送次数已达上限，请稍后再试。`;
 }
+
+export type SiteWideScope = "sms" | "internationalSms" | "email";
 
 const siteWideScopeNames: Record<SiteWideScope, string> = {
   sms: "短信",
@@ -54,10 +67,16 @@ export function siteWideLimitMessage(scope: SiteWideScope): string {
   );
 }
 
-const hourMs = verificationLimitWindowMs.hour;
-const dayMs = verificationLimitWindowMs.day;
-const monthMs = verificationLimitWindowMs.month;
+const hourMs = 60 * 60 * 1000;
+const dayMs = 24 * hourMs;
+const monthMs = 30 * dayMs;
 const alertIntervalMs = hourMs;
+
+const windowDurationsMs: Record<LimitWindowName, number> = {
+  hour: hourMs,
+  day: dayMs,
+  month: monthMs,
+};
 
 /**
  * Max concurrent external verification sends per site-wide scope. Kept small
@@ -104,15 +123,6 @@ export function isInternationalPhone(phone: string): boolean {
 
 export function normalizeTarget(idType: IdType, id: string): string {
   return idType === "email" ? id.trim().toLowerCase() : id.trim();
-}
-
-function liftMapKey(
-  scope: VerificationLimitScope,
-  channel: VerificationLimitChannel,
-  subject: string,
-  window: VerificationLimitWindow,
-): string {
-  return `${scope}|${channel}|${subject}|${window}`;
 }
 
 async function tryAcquireLock(
@@ -170,55 +180,18 @@ async function acquireInflightSlot(
   throw generalBadRequestError(siteWideLimitMessage(scope));
 }
 
-async function loadSendActiveLiftSet({
-  channel,
-  international,
-  target,
-  ipKey,
-  nowMs,
-  transaction,
-}: {
-  channel: VerificationLimitChannel;
-  international: boolean;
-  target: string;
-  ipKey: string | null;
-  nowMs: number;
-  transaction: Transaction;
-}): Promise<Set<string>> {
-  const clauses: Record<string, string>[] = [
-    { scope: channel, subject: "" },
-    { scope: "target", subject: target },
-  ];
-  if (international) {
-    clauses.push({ scope: "internationalSms", subject: "" });
-  }
-  if (ipKey) {
-    clauses.push({ scope: "ip", subject: ipKey });
-  }
-
-  const rows = await db.VerificationCodeLimitLift.findAll({
-    where: {
-      channel,
-      expiresAt: { [Op.gt]: new Date(nowMs) },
-      [Op.or]: clauses,
-    },
-    attributes: ["scope", "window"],
-    transaction,
-  });
-  return new Set(rows.map((r) => `${r.scope}|${r.window}`));
-}
-
 /**
- * Enforces a site-wide limit without blocking or overshooting. Any window with
- * an active temporary admin lift contributes Infinity to remaining allowance
- * until its lift expires.
+ * Enforces a site-wide limit without blocking or overshooting. When fewer than
+ * maxConcurrentSends[scope] sends remain before the ceiling, this transaction
+ * locks (maxConcurrentSends[scope] - remaining) additional slots so committed
+ * plus in-flight sends can never exceed the ceiling.
  */
 async function enforceSiteWideLimit({
   scope,
   hourCount,
   dayCount,
   monthCount,
-  liftedSet,
+  lifted,
   heldSlot,
   nowMs,
   transaction,
@@ -227,18 +200,16 @@ async function enforceSiteWideLimit({
   hourCount: number;
   dayCount: number;
   monthCount: number;
-  liftedSet: Set<string>;
+  lifted: Set<string>;
   heldSlot: number;
   nowMs: number;
   transaction: Transaction;
 }): Promise<void> {
   const limit: SlidingWindowLimit = verificationCodeLimits[scope];
-  const isWindowLifted = (w: VerificationLimitWindow) =>
-    liftedSet.has(`${scope}|${w}`);
   const remaining = Math.min(
-    isWindowLifted("hour") ? Infinity : limit.hour - hourCount,
-    isWindowLifted("day") ? Infinity : limit.day - dayCount,
-    limit.month !== undefined && !isWindowLifted("month")
+    lifted.has(`${scope}:hour`) ? Infinity : limit.hour - hourCount,
+    lifted.has(`${scope}:day`) ? Infinity : limit.day - dayCount,
+    limit.month !== undefined && !lifted.has(`${scope}:month`)
       ? limit.month - monthCount
       : Infinity,
   );
@@ -280,9 +251,10 @@ type Counts = {
 };
 
 /**
- * Checks all verification code send limits (honoring any non-expired temporary
+ * Checks all verification code send limits (skipping any non-expired temporary
  * admin lifts) and, if none is exceeded, records the send in the caller's
- * transaction.
+ * transaction. Must be called after input validation and the 30-second cooldown
+ * and before dispatching the SMS or email.
  */
 export async function reserveVerificationCodeSend({
   idType,
@@ -297,8 +269,7 @@ export async function reserveVerificationCodeSend({
   transaction: Transaction;
   nowMs?: number;
 }): Promise<void> {
-  const channel: VerificationLimitChannel =
-    idType === "phone" ? "sms" : "email";
+  const channel: LimitChannel = idType === "phone" ? "sms" : "email";
   const international = idType === "phone" && isInternationalPhone(id);
   const target = normalizeTarget(idType, id);
   const ipKey = normalizeIp(ip) ?? null;
@@ -309,14 +280,27 @@ export async function reserveVerificationCodeSend({
     ? await acquireInflightSlot("internationalSms", transaction)
     : -1;
 
-  const liftedSet = await loadSendActiveLiftSet({
-    channel,
-    international,
-    target,
-    ipKey,
-    nowMs,
+  const candidateKeys = [
+    `${channel}:hour`,
+    `${channel}:day`,
+    `${channel}:month`,
+    `target:${channel}:${target}:hour`,
+    `target:${channel}:${target}:day`,
+    ...(international ? ["internationalSms:hour", "internationalSms:day"] : []),
+    ...(ipKey
+      ? [`ip:${channel}:${ipKey}:hour`, `ip:${channel}:${ipKey}:day`]
+      : []),
+  ];
+  const liftedRows = await db.VerificationCodeLimitLift.findAll({
+    attributes: ["key"],
+    where: {
+      key: { [Op.in]: candidateKeys },
+      expiresAt: { [Op.gt]: new Date(nowMs) },
+    },
     transaction,
   });
+  const lifted = new Set(liftedRows.map((r) => r.key));
+
   const [raw] = await sequelize.query<Record<keyof Counts, string>>(
     `
     SELECT
@@ -355,18 +339,18 @@ export async function reserveVerificationCodeSend({
     Object.entries(raw).map(([k, v]) => [k, Number(v)]),
   ) as Counts;
 
-  const exceedsScoped = (
-    scope: "target" | "ip",
+  const exceeds = (
+    prefix: string,
     hour: number,
     day: number,
     limit: SlidingWindowLimit,
   ) =>
-    (!liftedSet.has(`${scope}|hour`) && hour >= limit.hour) ||
-    (!liftedSet.has(`${scope}|day`) && day >= limit.day);
+    (!lifted.has(`${prefix}:hour`) && hour >= limit.hour) ||
+    (!lifted.has(`${prefix}:day`) && day >= limit.day);
 
   if (
-    exceedsScoped(
-      "target",
+    exceeds(
+      `target:${channel}:${target}`,
       c.targetHour,
       c.targetDay,
       verificationCodeLimits.perTarget,
@@ -376,7 +360,12 @@ export async function reserveVerificationCodeSend({
   }
   if (
     ipKey &&
-    exceedsScoped("ip", c.ipHour, c.ipDay, verificationCodeLimits.perIp)
+    exceeds(
+      `ip:${channel}:${ipKey}`,
+      c.ipHour,
+      c.ipDay,
+      verificationCodeLimits.perIp,
+    )
   ) {
     throw generalBadRequestError(verificationCodeIpLimitMessage);
   }
@@ -386,7 +375,7 @@ export async function reserveVerificationCodeSend({
       hourCount: c.internationalHour,
       dayCount: c.internationalDay,
       monthCount: 0,
-      liftedSet,
+      lifted,
       heldSlot: intlSlot,
       nowMs,
       transaction,
@@ -397,7 +386,7 @@ export async function reserveVerificationCodeSend({
     hourCount: c.channelHour,
     dayCount: c.channelDay,
     monthCount: c.channelMonth,
-    liftedSet,
+    lifted,
     heldSlot: channelSlot,
     nowMs,
     transaction,
@@ -415,254 +404,130 @@ export async function reserveVerificationCodeSend({
   );
 }
 
-function canonicalizeLimitInput(input: VerificationLimitMutationInput): {
-  scope: VerificationLimitScope;
-  channel: VerificationLimitChannel;
-  subject: string;
-  window: VerificationLimitWindow;
-} {
-  const { scope, channel, subject, window } = input;
-  if (!isWindowSupportedForScope(scope, window)) {
-    throw generalBadRequestError("该配额级别不支持此时间周期。");
-  }
+const siteKeyRegex = /^(sms|internationalSms|email):(hour|day|month)$/;
+const scopedKeyRegex = /^(target|ip):(sms|email):(.+):(hour|day)$/;
 
-  if (scope === "sms" || scope === "internationalSms") {
-    if (channel !== "sms") {
-      throw generalBadRequestError("渠道与配额级别不匹配。");
-    }
-    return { scope, channel: "sms", subject: "", window };
+function parseLiftKey(key: string): {
+  window: LimitWindowName;
+  siteScope?: SiteWideScope;
+} {
+  if (key.length > 320) {
+    throw generalBadRequestError("无效的配额项。");
   }
-  if (scope === "email") {
-    if (channel !== "email") {
-      throw generalBadRequestError("渠道与配额级别不匹配。");
-    }
-    return { scope, channel: "email", subject: "", window };
-  }
-  if (scope === "target") {
-    const trimmed = subject.trim();
-    if (channel === "sms") {
-      if (!isValidPhone(trimmed)) {
-        throw generalBadRequestError("请输入有效的手机号码。");
-      }
-      return {
-        scope,
-        channel,
-        subject: normalizeTarget("phone", trimmed),
-        window,
-      };
-    }
-    if (!isValidEmail(trimmed)) {
-      throw generalBadRequestError("请输入有效的邮箱地址。");
+  const site = siteKeyRegex.exec(key);
+  if (site) {
+    if (site[1] === "internationalSms" && site[2] === "month") {
+      throw generalBadRequestError("无效的配额项。");
     }
     return {
-      scope,
-      channel,
-      subject: normalizeTarget("email", trimmed),
-      window,
+      window: site[2] as LimitWindowName,
+      siteScope: site[1] as SiteWideScope,
     };
   }
-
-  if (!isValidIpBucket(subject)) {
-    throw generalBadRequestError("请输入有效的 IPv4 或 IPv6 地址。");
+  const scoped = scopedKeyRegex.exec(key);
+  if (scoped) {
+    return { window: scoped[4] as LimitWindowName };
   }
-  return { scope: "ip", channel, subject: normalizeIp(subject)!, window };
+  throw generalBadRequestError("无效的配额项。");
 }
 
 /**
- * Temporarily lifts a specific verification code limit for the exact duration
- * associated with that limit's window (1 hour, 24 hours, or 30 days), after
- * which it automatically expires and restores enforcement.
+ * Temporarily lifts a limit for its window duration (1h, 24h, or 30d), or
+ * immediately restores it when `lifted` is false.
  */
-export async function liftVerificationCodeLimit({
-  input,
-  liftedByUserId = null,
-  transaction,
+export async function setVerificationCodeLimitLift({
+  key,
+  lifted,
   nowMs = Date.now(),
+  transaction,
 }: {
-  input: VerificationLimitMutationInput;
-  liftedByUserId?: string | null;
-  transaction: Transaction;
+  key: string;
+  lifted: boolean;
   nowMs?: number;
-}): Promise<{ expiresAt: Date; subject: string }> {
-  const canonical = canonicalizeLimitInput(input);
-  const expiresAt = new Date(
-    nowMs + verificationLimitWindowMs[canonical.window],
-  );
-  const where = {
-    scope: canonical.scope,
-    channel: canonical.channel,
-    subject: canonical.subject,
-    window: canonical.window,
-  };
-
-  const existing = await db.VerificationCodeLimitLift.findOne({
-    where,
-    transaction,
-    lock: transaction.LOCK.UPDATE,
-  });
-  if (existing) {
-    await existing.update({ expiresAt, liftedByUserId }, { transaction });
-    return { expiresAt, subject: canonical.subject };
-  }
-
-  try {
-    await db.VerificationCodeLimitLift.create(
-      { ...where, expiresAt, liftedByUserId },
+  transaction?: Transaction;
+}): Promise<void> {
+  const { window, siteScope } = parseLiftKey(key);
+  if (lifted) {
+    const expiresAt = new Date(nowMs + windowDurationsMs[window]);
+    await db.VerificationCodeLimitLift.upsert(
+      { key, expiresAt },
       { transaction },
     );
-  } catch (err) {
-    if (err instanceof UniqueConstraintError) {
-      await db.VerificationCodeLimitLift.update(
-        { expiresAt, liftedByUserId },
-        { where, transaction },
-      );
-    } else {
-      throw err;
+  } else {
+    await db.VerificationCodeLimitLift.destroy({
+      where: { key },
+      transaction,
+    });
+    if (siteScope) {
+      lastSiteWideAlertMs.delete(siteScope);
     }
   }
-  return { expiresAt, subject: canonical.subject };
 }
+
+const zWindowUsage = z.object({
+  key: z.string(),
+  count: z.number(),
+  limit: z.number(),
+  liftedUntil: z.string().nullable(),
+});
+type WindowUsage = z.infer<typeof zWindowUsage>;
+
+export const zVerificationLimitUsage = z.object({
+  siteWide: z.array(
+    z.object({
+      scope: z.enum(["sms", "internationalSms", "email"]),
+      hour: zWindowUsage,
+      day: zWindowUsage,
+      month: zWindowUsage.nullable(),
+    }),
+  ),
+  targets: z.array(
+    z.object({
+      channel: z.enum(["sms", "email"]),
+      target: z.string(),
+      userId: z.string().nullable(),
+      userName: z.string().nullable(),
+      hour: zWindowUsage,
+      day: zWindowUsage,
+    }),
+  ),
+  ips: z.array(
+    z.object({
+      channel: z.enum(["sms", "email"]),
+      ip: z.string(),
+      hour: zWindowUsage,
+      day: zWindowUsage,
+    }),
+  ),
+});
+export type VerificationLimitUsage = z.infer<typeof zVerificationLimitUsage>;
 
 /**
- * Immediately restores a previously lifted verification code limit before its
- * scheduled expiration time.
+ * Returns current usage and active temporary lifts across site-wide,
+ * per-user/target, and per-IP verification code limits.
  */
-export async function restoreVerificationCodeLimit({
-  input,
-  transaction,
-}: {
-  input: VerificationLimitMutationInput;
-  transaction: Transaction;
-}): Promise<void> {
-  const canonical = canonicalizeLimitInput(input);
-  await db.VerificationCodeLimitLift.destroy({
-    where: {
-      scope: canonical.scope,
-      channel: canonical.channel,
-      subject: canonical.subject,
-      window: canonical.window,
-    },
-    transaction,
-  });
-  if (
-    canonical.scope === "sms" ||
-    canonical.scope === "internationalSms" ||
-    canonical.scope === "email"
-  ) {
-    lastSiteWideAlertMs.delete(canonical.scope);
-  }
-}
-
-function isWindowBlocked(usage: VerificationWindowUsage): boolean {
-  return usage.liftedUntil === null && usage.count >= usage.limit;
-}
-
-function rowPriority(
-  hour: VerificationWindowUsage,
-  day: VerificationWindowUsage,
-): number {
-  if (isWindowBlocked(hour) || isWindowBlocked(day)) {
-    return 0;
-  }
-  if (hour.liftedUntil !== null || day.liftedUntil !== null) {
-    return 1;
-  }
-  return 2;
-}
-
-type SiteWideCountsRow = {
-  smsHour: string;
-  smsDay: string;
-  smsMonth: string;
-  intlHour: string;
-  intlDay: string;
-  emailHour: string;
-  emailDay: string;
-  emailMonth: string;
-};
-
-type TargetCountsRow = {
-  channel: VerificationLimitChannel;
-  target: string;
-  hourCount: string;
-  dayCount: string;
-  lastSentAt: Date | string;
-};
-
-type IpCountsRow = {
-  channel: VerificationLimitChannel;
-  ip: string;
-  distinctTargets: string;
-  hourCount: string;
-  dayCount: string;
-  lastSentAt: Date | string;
-};
-
-async function lookupUsersForTargets(
-  smsPhones: string[],
-  emails: string[],
-  transaction?: Transaction,
-): Promise<{
-  byPhone: Map<string, TargetLimitUser>;
-  byEmail: Map<string, TargetLimitUser>;
-}> {
-  const byPhone = new Map<string, TargetLimitUser>();
-  const byEmail = new Map<string, TargetLimitUser>();
-  if (smsPhones.length === 0 && emails.length === 0) {
-    return { byPhone, byEmail };
-  }
-
-  const orClauses = [
-    ...(smsPhones.length > 0 ? [{ phone: { [Op.in]: smsPhones } }] : []),
-    ...(emails.length > 0
-      ? [
-          sequelize.where(sequelize.fn("LOWER", sequelize.col("email")), {
-            [Op.in]: emails,
-          }),
-        ]
-      : []),
-  ];
-
-  const users = await db.User.findAll({
-    where: {
-      mergedTo: null,
-      [Op.or]: orClauses,
-    },
-    attributes: ["id", "name", "phone", "email"],
-    transaction,
-  });
-
-  for (const u of users) {
-    const summary: TargetLimitUser = { id: u.id, name: u.name };
-    if (u.phone) {
-      byPhone.set(u.phone, summary);
-    }
-    if (u.email) {
-      byEmail.set(u.email.toLowerCase(), summary);
-    }
-  }
-  return { byPhone, byEmail };
-}
-
-/**
- * Builds a complete snapshot of verification code limit usage and active
- * temporary lifts across site-wide, per-user/target, and per-IP levels.
- */
-export async function getVerificationCodeLimitDashboard({
+export async function getVerificationCodeLimitUsage({
   nowMs = Date.now(),
   transaction,
 }: {
   nowMs?: number;
   transaction?: Transaction;
-} = {}): Promise<VerificationLimitDashboard> {
-  const now = new Date(nowMs);
+} = {}): Promise<VerificationLimitUsage> {
   const replacements = {
     hourAgo: new Date(nowMs - hourMs),
     dayAgo: new Date(nowMs - dayMs),
     monthAgo: new Date(nowMs - monthMs),
   };
 
-  const [siteRaw] = await sequelize.query<SiteWideCountsRow>(
+  const liftRows = await db.VerificationCodeLimitLift.findAll({
+    where: { expiresAt: { [Op.gt]: new Date(nowMs) } },
+    transaction,
+  });
+  const lifts = new Map(
+    liftRows.map((r) => [r.key, r.expiresAt.toISOString()]),
+  );
+
+  const [site] = await sequelize.query<Record<string, string>>(
     `
     SELECT
       COUNT(*) FILTER (WHERE "channel" = 'sms'
@@ -684,299 +549,193 @@ export async function getVerificationCodeLimitDashboard({
     `,
     { replacements, type: QueryTypes.SELECT, transaction },
   );
-  const activeLiftRows = await db.VerificationCodeLimitLift.findAll({
-    where: { expiresAt: { [Op.gt]: now } },
-    transaction,
-  });
-  const targetRows = await sequelize.query<TargetCountsRow>(
+
+  const targetRows = await sequelize.query<{
+    channel: LimitChannel;
+    target: string;
+    hourCount: string;
+    dayCount: string;
+  }>(
     `
     SELECT
       "channel",
       "target",
       COUNT(*) FILTER (WHERE "createdAt" > :hourAgo) AS "hourCount",
-      COUNT(*) AS "dayCount",
-      MAX("createdAt") AS "lastSentAt"
+      COUNT(*) AS "dayCount"
     FROM "VerificationCodeSends"
     WHERE "createdAt" > :dayAgo
     GROUP BY "channel", "target"
-    ORDER BY "dayCount" DESC, "hourCount" DESC, "lastSentAt" DESC
-    LIMIT 500
+    ORDER BY "dayCount" DESC, "hourCount" DESC
+    LIMIT 200
     `,
     { replacements, type: QueryTypes.SELECT, transaction },
   );
-  const ipRows = await sequelize.query<IpCountsRow>(
+
+  const ipRows = await sequelize.query<{
+    channel: LimitChannel;
+    ip: string;
+    hourCount: string;
+    dayCount: string;
+  }>(
     `
     SELECT
       "channel",
       "ip",
-      COUNT(DISTINCT "target") AS "distinctTargets",
       COUNT(*) FILTER (WHERE "createdAt" > :hourAgo) AS "hourCount",
-      COUNT(*) AS "dayCount",
-      MAX("createdAt") AS "lastSentAt"
+      COUNT(*) AS "dayCount"
     FROM "VerificationCodeSends"
     WHERE "ip" IS NOT NULL AND "createdAt" > :dayAgo
     GROUP BY "channel", "ip"
-    ORDER BY "dayCount" DESC, "hourCount" DESC, "lastSentAt" DESC
-    LIMIT 500
+    ORDER BY "dayCount" DESC, "hourCount" DESC
+    LIMIT 200
     `,
     { replacements, type: QueryTypes.SELECT, transaction },
   );
 
-  const lifts = new Map<string, string>();
-  for (const row of activeLiftRows) {
-    lifts.set(
-      liftMapKey(
-        row.scope as VerificationLimitScope,
-        row.channel as VerificationLimitChannel,
-        row.subject,
-        row.window as VerificationLimitWindow,
-      ),
-      row.expiresAt.toISOString(),
-    );
+  const targetMap = new Map(
+    targetRows.map((r) => [
+      `${r.channel}:${r.target}`,
+      {
+        channel: r.channel,
+        target: r.target,
+        hour: Number(r.hourCount),
+        day: Number(r.dayCount),
+      },
+    ]),
+  );
+  const ipMap = new Map(
+    ipRows.map((r) => [
+      `${r.channel}:${r.ip}`,
+      {
+        channel: r.channel,
+        ip: r.ip,
+        hour: Number(r.hourCount),
+        day: Number(r.dayCount),
+      },
+    ]),
+  );
+  for (const key of lifts.keys()) {
+    const m = scopedKeyRegex.exec(key);
+    if (!m) continue;
+    const kind = m[1];
+    const channel = m[2] as LimitChannel;
+    const subject = m[3];
+    const mapKey = `${channel}:${subject}`;
+    if (kind === "target" && !targetMap.has(mapKey)) {
+      targetMap.set(mapKey, { channel, target: subject, hour: 0, day: 0 });
+    } else if (kind === "ip" && !ipMap.has(mapKey)) {
+      ipMap.set(mapKey, { channel, ip: subject, hour: 0, day: 0 });
+    }
   }
 
-  const buildWindow = (
-    scope: VerificationLimitScope,
-    channel: VerificationLimitChannel,
-    subject: string,
-    window: VerificationLimitWindow,
-    count: number,
-    limit: number,
-  ): VerificationWindowUsage => ({
+  const phones = [...targetMap.values()]
+    .filter((t) => t.channel === "sms")
+    .map((t) => t.target);
+  const emails = [...targetMap.values()]
+    .filter((t) => t.channel === "email")
+    .map((t) => t.target);
+  const userByTarget = new Map<string, { id: string; name: string | null }>();
+  if (phones.length > 0 || emails.length > 0) {
+    const users = await db.User.findAll({
+      attributes: ["id", "name", "phone", "email"],
+      where: {
+        mergedTo: null,
+        [Op.or]: [
+          ...(phones.length > 0 ? [{ phone: { [Op.in]: phones } }] : []),
+          ...(emails.length > 0
+            ? [
+                sequelize.where(sequelize.fn("LOWER", sequelize.col("email")), {
+                  [Op.in]: emails,
+                }),
+              ]
+            : []),
+        ],
+      },
+      transaction,
+    });
+    for (const u of users) {
+      if (u.phone) userByTarget.set(`sms:${u.phone}`, u);
+      if (u.email) userByTarget.set(`email:${u.email.toLowerCase()}`, u);
+    }
+  }
+
+  const win = (key: string, count: number, limit: number): WindowUsage => ({
+    key,
     count,
     limit,
-    liftedUntil: lifts.get(liftMapKey(scope, channel, subject, window)) ?? null,
+    liftedUntil: lifts.get(key) ?? null,
   });
+  const rank = (row: { hour: WindowUsage; day: WindowUsage }) =>
+    (!row.hour.liftedUntil && row.hour.count >= row.hour.limit) ||
+    (!row.day.liftedUntil && row.day.count >= row.day.limit)
+      ? 0
+      : row.hour.liftedUntil || row.day.liftedUntil
+        ? 1
+        : 2;
+  const sortRows = <T extends { hour: WindowUsage; day: WindowUsage }>(
+    rows: T[],
+  ) =>
+    rows.sort(
+      (a, b) =>
+        rank(a) - rank(b) ||
+        b.day.count - a.day.count ||
+        b.hour.count - a.hour.count,
+    );
 
-  const siteWide: SiteWideLimitUsage[] = [
-    {
-      scope: "sms",
-      hour: buildWindow(
-        "sms",
-        "sms",
-        "",
-        "hour",
-        Number(siteRaw.smsHour),
-        verificationCodeLimits.sms.hour,
-      ),
-      day: buildWindow(
-        "sms",
-        "sms",
-        "",
-        "day",
-        Number(siteRaw.smsDay),
-        verificationCodeLimits.sms.day,
-      ),
-      month: buildWindow(
-        "sms",
-        "sms",
-        "",
-        "month",
-        Number(siteRaw.smsMonth),
-        verificationCodeLimits.sms.month,
-      ),
-    },
-    {
-      scope: "internationalSms",
-      hour: buildWindow(
-        "internationalSms",
-        "sms",
-        "",
-        "hour",
-        Number(siteRaw.intlHour),
-        verificationCodeLimits.internationalSms.hour,
-      ),
-      day: buildWindow(
-        "internationalSms",
-        "sms",
-        "",
-        "day",
-        Number(siteRaw.intlDay),
-        verificationCodeLimits.internationalSms.day,
-      ),
-      month: null,
-    },
-    {
-      scope: "email",
-      hour: buildWindow(
-        "email",
-        "email",
-        "",
-        "hour",
-        Number(siteRaw.emailHour),
-        verificationCodeLimits.email.hour,
-      ),
-      day: buildWindow(
-        "email",
-        "email",
-        "",
-        "day",
-        Number(siteRaw.emailDay),
-        verificationCodeLimits.email.day,
-      ),
-      month: buildWindow(
-        "email",
-        "email",
-        "",
-        "month",
-        Number(siteRaw.emailMonth),
-        verificationCodeLimits.email.month,
-      ),
-    },
-  ];
-
-  // Merge active target lifts that have zero sends in the last 24 hours.
-  const targetMap = new Map<
-    string,
-    {
-      channel: VerificationLimitChannel;
-      target: string;
-      hourCount: number;
-      dayCount: number;
-      lastSentAt: string | null;
-    }
-  >();
-  for (const r of targetRows) {
-    targetMap.set(`${r.channel}|${r.target}`, {
-      channel: r.channel,
-      target: r.target,
-      hourCount: Number(r.hourCount),
-      dayCount: Number(r.dayCount),
-      lastSentAt: new Date(r.lastSentAt).toISOString(),
-    });
-  }
-  for (const r of activeLiftRows) {
-    if (r.scope !== "target") continue;
-    const channel = r.channel as VerificationLimitChannel;
-    const key = `${channel}|${r.subject}`;
-    if (!targetMap.has(key)) {
-      targetMap.set(key, {
-        channel,
-        target: r.subject,
-        hourCount: 0,
-        dayCount: 0,
-        lastSentAt: null,
-      });
-    }
-  }
-
-  const smsPhones: string[] = [];
-  const emailTargets: string[] = [];
-  for (const entry of targetMap.values()) {
-    if (entry.channel === "sms") smsPhones.push(entry.target);
-    else emailTargets.push(entry.target);
-  }
-  const { byPhone, byEmail } = await lookupUsersForTargets(
-    smsPhones,
-    emailTargets,
-    transaction,
-  );
-
-  const targets: TargetLimitUsage[] = Array.from(targetMap.values()).map(
-    (entry) => ({
-      channel: entry.channel,
-      target: entry.target,
-      user:
-        entry.channel === "sms"
-          ? (byPhone.get(entry.target) ?? null)
-          : (byEmail.get(entry.target) ?? null),
-      lastSentAt: entry.lastSentAt,
-      hour: buildWindow(
-        "target",
-        entry.channel,
-        entry.target,
-        "hour",
-        entry.hourCount,
-        verificationCodeLimits.perTarget.hour,
-      ),
-      day: buildWindow(
-        "target",
-        entry.channel,
-        entry.target,
-        "day",
-        entry.dayCount,
-        verificationCodeLimits.perTarget.day,
-      ),
-    }),
-  );
-  targets.sort((a, b) => {
-    const pDiff = rowPriority(a.hour, a.day) - rowPriority(b.hour, b.day);
-    if (pDiff !== 0) return pDiff;
-    if (b.day.count !== a.day.count) return b.day.count - a.day.count;
-    return b.hour.count - a.hour.count;
-  });
-
-  // Merge active IP lifts that have zero sends in the last 24 hours.
-  const ipMap = new Map<
-    string,
-    {
-      channel: VerificationLimitChannel;
-      ip: string;
-      distinctTargets: number;
-      hourCount: number;
-      dayCount: number;
-      lastSentAt: string | null;
-    }
-  >();
-  for (const r of ipRows) {
-    ipMap.set(`${r.channel}|${r.ip}`, {
-      channel: r.channel,
-      ip: r.ip,
-      distinctTargets: Number(r.distinctTargets),
-      hourCount: Number(r.hourCount),
-      dayCount: Number(r.dayCount),
-      lastSentAt: new Date(r.lastSentAt).toISOString(),
-    });
-  }
-  for (const r of activeLiftRows) {
-    if (r.scope !== "ip") continue;
-    const channel = r.channel as VerificationLimitChannel;
-    const key = `${channel}|${r.subject}`;
-    if (!ipMap.has(key)) {
-      ipMap.set(key, {
-        channel,
-        ip: r.subject,
-        distinctTargets: 0,
-        hourCount: 0,
-        dayCount: 0,
-        lastSentAt: null,
-      });
-    }
-  }
-
-  const ips: IpLimitUsage[] = Array.from(ipMap.values()).map((entry) => ({
-    channel: entry.channel,
-    ip: entry.ip,
-    distinctTargets: entry.distinctTargets,
-    lastSentAt: entry.lastSentAt,
-    hour: buildWindow(
-      "ip",
-      entry.channel,
-      entry.ip,
-      "hour",
-      entry.hourCount,
-      verificationCodeLimits.perIp.hour,
-    ),
-    day: buildWindow(
-      "ip",
-      entry.channel,
-      entry.ip,
-      "day",
-      entry.dayCount,
-      verificationCodeLimits.perIp.day,
-    ),
-  }));
-  ips.sort((a, b) => {
-    const pDiff = rowPriority(a.hour, a.day) - rowPriority(b.hour, b.day);
-    if (pDiff !== 0) return pDiff;
-    if (b.day.count !== a.day.count) return b.day.count - a.day.count;
-    return b.hour.count - a.hour.count;
-  });
-
+  const L = verificationCodeLimits;
   return {
-    generatedAt: now.toISOString(),
-    siteWide,
-    targets,
-    ips,
+    siteWide: [
+      {
+        scope: "sms",
+        hour: win("sms:hour", Number(site.smsHour), L.sms.hour),
+        day: win("sms:day", Number(site.smsDay), L.sms.day),
+        month: win("sms:month", Number(site.smsMonth), L.sms.month),
+      },
+      {
+        scope: "internationalSms",
+        hour: win(
+          "internationalSms:hour",
+          Number(site.intlHour),
+          L.internationalSms.hour,
+        ),
+        day: win(
+          "internationalSms:day",
+          Number(site.intlDay),
+          L.internationalSms.day,
+        ),
+        month: null,
+      },
+      {
+        scope: "email",
+        hour: win("email:hour", Number(site.emailHour), L.email.hour),
+        day: win("email:day", Number(site.emailDay), L.email.day),
+        month: win("email:month", Number(site.emailMonth), L.email.month),
+      },
+    ],
+    targets: sortRows(
+      [...targetMap.values()].map((t) => {
+        const prefix = `target:${t.channel}:${t.target}`;
+        const u = userByTarget.get(`${t.channel}:${t.target}`);
+        return {
+          channel: t.channel,
+          target: t.target,
+          userId: u?.id ?? null,
+          userName: u?.name ?? null,
+          hour: win(`${prefix}:hour`, t.hour, L.perTarget.hour),
+          day: win(`${prefix}:day`, t.day, L.perTarget.day),
+        };
+      }),
+    ),
+    ips: sortRows(
+      [...ipMap.values()].map((r) => {
+        const prefix = `ip:${r.channel}:${r.ip}`;
+        return {
+          channel: r.channel,
+          ip: r.ip,
+          hour: win(`${prefix}:hour`, r.hour, L.perIp.hour),
+          day: win(`${prefix}:day`, r.day, L.perIp.day),
+        };
+      }),
+    ),
   };
 }

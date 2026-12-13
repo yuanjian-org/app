@@ -1,6 +1,7 @@
+import type { IncomingMessage, ServerResponse } from "http";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
-import {
+import idTokensRouter, {
   resetPasswordImpl,
   updateMyPhoneAndPreference,
   sendImpl,
@@ -11,6 +12,8 @@ import { expect } from "chai";
 import * as smsModule from "../sms";
 import * as emailModule from "../../api/email";
 import * as tokenModule from "../../shared/token";
+import * as nextAuthNext from "next-auth/next";
+import type { Session } from "next-auth";
 import sinon from "sinon";
 import moment from "moment";
 import { TRPCError } from "@trpc/server";
@@ -1143,5 +1146,54 @@ describe("updateMyPhoneAndPreference", () => {
     await user.reload({ transaction });
     void expect(user.phone).to.equal(nonChinaPhone);
     void expect(user.preference?.smsDisabled).to.deep.equal(["基础"]);
+  });
+});
+
+describe("idTokens limit admin endpoints", () => {
+  const testKey = "sms:hour";
+
+  afterEach(async () => {
+    sinon.restore();
+    await db.VerificationCodeLimitLift.destroy({ where: { key: testKey } });
+  });
+
+  function makeCaller() {
+    return idTokensRouter.createCaller({
+      req: { headers: {} } as IncomingMessage,
+      res: {} as ServerResponse,
+    });
+  }
+
+  it("enforces admin roles for getLimits and setLimitLift", async () => {
+    const sessionStub = sinon.stub(nextAuthNext, "getServerSession");
+    sessionStub.resolves({
+      expires: new Date(Date.now() + 60000).toISOString(),
+      me: { id: "u1", roles: ["Mentee"] },
+    } as Session);
+
+    const caller = makeCaller();
+    let forbiddenErr: unknown;
+    try {
+      await caller.getLimits();
+    } catch (err) {
+      forbiddenErr = err;
+    }
+    expect(forbiddenErr).to.be.instanceOf(TRPCError);
+    expect((forbiddenErr as TRPCError).code).to.equal("FORBIDDEN");
+
+    sessionStub.resolves({
+      expires: new Date(Date.now() + 60000).toISOString(),
+      me: { id: "admin1", roles: ["UserAdmin"] },
+    } as Session);
+
+    await caller.setLimitLift({ key: testKey, lifted: true });
+    const lifted = await caller.getLimits();
+    const smsRow = lifted.siteWide.find((s) => s.scope === "sms")!;
+    expect(smsRow.hour.liftedUntil).to.be.a("string");
+
+    await caller.setLimitLift({ key: testKey, lifted: false });
+    const restored = await caller.getLimits();
+    const restoredSms = restored.siteWide.find((s) => s.scope === "sms")!;
+    expect(restoredSms.hour.liftedUntil).to.equal(null);
   });
 });

@@ -86,24 +86,19 @@ export function normalizeIp(ip: string | undefined): string | undefined {
   if (!trimmed || trimmed.length > maxIpLength) {
     return undefined;
   }
-  const withoutZone = trimmed.split("%")[0].toLowerCase();
-  if (net.isIPv4(withoutZone)) {
-    return withoutZone;
+  const addr = trimmed.split("%")[0].toLowerCase();
+  if (net.isIPv4(addr)) {
+    return addr;
   }
-  const candidateV6 = withoutZone.endsWith("/64")
-    ? withoutZone.slice(0, -3)
-    : withoutZone;
-  if (!net.isIPv6(candidateV6)) {
+  if (!net.isIPv6(addr)) {
     return trimmed;
   }
-  const hextets = expandIpv6(candidateV6);
+  const hextets = expandIpv6(addr);
   if (!hextets) {
     return trimmed;
   }
   const isV4Mapped =
-    !withoutZone.endsWith("/64") &&
-    hextets.slice(0, 5).every((x) => x === 0) &&
-    hextets[5] === 0xffff;
+    hextets.slice(0, 5).every((x) => x === 0) && hextets[5] === 0xffff;
   if (isV4Mapped) {
     return [
       hextets[6] >> 8,
@@ -117,18 +112,4 @@ export function normalizeIp(ip: string | undefined): string | undefined {
     .map((x) => x.toString(16))
     .join(":");
   return `${prefix}::/64`;
-}
-
-export function isValidIpBucket(ip: string): boolean {
-  const normalized = normalizeIp(ip);
-  if (!normalized) {
-    return false;
-  }
-  if (net.isIPv4(normalized)) {
-    return true;
-  }
-  if (normalized.endsWith("/64")) {
-    return net.isIPv6(normalized.slice(0, -3));
-  }
-  return false;
 }

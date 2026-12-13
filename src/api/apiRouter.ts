@@ -30,7 +30,6 @@ import orgs from "./routes/orgs";
 import projects from "./routes/projects";
 import projectApplications from "./routes/projectApplications";
 import shudong from "./routes/shudong";
-import verificationLimits from "./routes/verificationLimits";
 
 // Initialize console-stamp to add timestamps to all console logs
 consoleStamp(console, {
@@ -68,7 +67,6 @@ export const apiRouter = router({
   projects,
   projectApplications,
   shudong,
-  verificationLimits,
 });
 
 export type ApiRouter = typeof apiRouter;

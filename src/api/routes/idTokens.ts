@@ -29,7 +29,10 @@ import { isPasswordProhibited } from "shared/Role";
 import { normalizeIp } from "../ip";
 import {
   acquireVerificationCodeSendLocks,
+  getVerificationCodeLimitUsage,
   reserveVerificationCodeSend,
+  setVerificationCodeLimitLift,
+  zVerificationLimitUsage,
 } from "../verificationCodeLimits";
 
 export async function sendImpl(
@@ -387,9 +390,30 @@ export async function setEmailImpl(
   await db.User.update({ email }, { where: { id: myId }, transaction });
 }
 
+const limitAdminRoles: ("UserAdmin" | "MentorshipAdmin")[] = [
+  "UserAdmin",
+  "MentorshipAdmin",
+];
+
+const getLimits = procedure
+  .use(authUser(limitAdminRoles))
+  .output(zVerificationLimitUsage)
+  .query(async () => {
+    return await getVerificationCodeLimitUsage();
+  });
+
+const setLimitLift = procedure
+  .use(authUser(limitAdminRoles))
+  .input(z.object({ key: z.string(), lifted: z.boolean() }))
+  .mutation(async ({ input }) => {
+    await setVerificationCodeLimitLift(input);
+  });
+
 export default router({
   send,
   setPhone,
   setEmail,
   resetPassword,
+  getLimits,
+  setLimitLift,
 });

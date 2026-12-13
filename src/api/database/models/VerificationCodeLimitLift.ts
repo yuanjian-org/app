@@ -1,54 +1,28 @@
 import {
   AllowNull,
   Column,
-  ForeignKey,
   Model,
+  PrimaryKey,
   Table,
 } from "sequelize-typescript";
-import { DATE, TEXT, UUID } from "sequelize";
-import User from "./User";
+import { DATE, TEXT } from "sequelize";
 
 /**
- * Temporary admin overrides that lift a specific verification code send limit
- * until `expiresAt` (set to `now + windowDuration`), after which the limit is
- * automatically back in force. Expired rows are cleaned up by purgeOldData().
+ * Active temporary admin lifts on verification code send limits. Each row
+ * lifts the limit identified by `key` until `expiresAt`, after which
+ * enforcement automatically resumes.
  */
 @Table({
-  indexes: [
-    {
-      unique: true,
-      fields: ["scope", "channel", "subject", "window"],
-    },
-    { fields: ["expiresAt"] },
-  ],
+  updatedAt: false,
+  indexes: [{ fields: ["expiresAt"] }],
 })
 export default class VerificationCodeLimitLift extends Model {
-  // "sms", "internationalSms", "email", "target", or "ip".
+  @PrimaryKey
   @AllowNull(false)
   @Column(TEXT)
-  scope: string;
-
-  // "sms" or "email".
-  @AllowNull(false)
-  @Column(TEXT)
-  channel: string;
-
-  // "" for site-wide scopes, normalized phone/email for "target", or
-  // normalized IP bucket for "ip".
-  @AllowNull(false)
-  @Column(TEXT)
-  subject: string;
-
-  // "hour", "day", or "month".
-  @AllowNull(false)
-  @Column(TEXT)
-  window: string;
+  key: string;
 
   @AllowNull(false)
   @Column(DATE)
   expiresAt: Date;
-
-  @ForeignKey(() => User)
-  @Column(UUID)
-  liftedByUserId: string | null;
 }
