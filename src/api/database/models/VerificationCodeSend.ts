@@ -22,13 +22,12 @@ export default class VerificationCodeSend extends Model {
   @Column(BOOLEAN)
   international: boolean;
 
-  // SHA-256 of the channel and normalized phone number or email address, so
-  // the table holds no plaintext contact info and keys have bounded length.
+  // Normalized recipient phone number or lowercase email address.
   @AllowNull(false)
   @Column(TEXT)
-  targetKey: string;
+  target: string;
 
   // Client IP bucket from normalizeIp(), or null if unknown.
   @Column(TEXT)
-  ipKey: string | null;
+  ip: string | null;
 }

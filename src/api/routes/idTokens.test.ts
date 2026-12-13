@@ -16,8 +16,8 @@ import moment from "moment";
 import { TRPCError } from "@trpc/server";
 import * as isDevModule from "shared/isDev";
 import {
-  computeTargetKey,
   targetLimitMessage,
+  verificationCodeLimits,
 } from "../verificationCodeLimits";
 
 describe("sendImpl", () => {
@@ -260,94 +260,85 @@ describe("sendImpl", () => {
     expect(cooldownErr?.message).to.include("验证码发送过于频繁");
 
     const recorded = await db.VerificationCodeSend.count({
-      where: { ipKey: ipBucket },
+      where: { ip: ipBucket },
       transaction,
     });
     expect(recorded).to.equal(1);
   });
 
   it("limits user verifications without blocking system notify()", async () => {
-    const prevLimit = process.env.OTP_TARGET_HOURLY_LIMIT;
-    process.env.OTP_TARGET_HOURLY_LIMIT = "2";
-    try {
-      const phone = "+8613912345678";
-      const mail = "quota-user@example.com";
-      const user = await db.User.create(
+    const phone = "+8613912345678";
+    const mail = "quota-user@example.com";
+    const user = await db.User.create(
+      {
+        phone,
+        email: mail,
+        name: "Quota User",
+        roles: ["Mentee"],
+      },
+      { transaction },
+    );
+
+    // Outbound system notifications do not count toward verification limits.
+    const templates = {
+      email: "E_114706970517",
+      domesticSms: "JCGmM2",
+      internationalSms: "2VFsY",
+    };
+    notifyModule.clearNotificationDedupeCache();
+    await notifyModule.notify(
+      "基础",
+      [user.id],
+      templates,
+      { subject: "系统通知", content: "测试内容" },
+      transaction,
+    );
+
+    const hourlyMax = verificationCodeLimits.perTarget.hour;
+    for (let i = 0; i < hourlyMax; i++) {
+      await sendImpl("phone", phone, `198.18.10.${i + 1}`, transaction);
+      await sendImpl("email", mail, `198.18.20.${i + 1}`, transaction);
+      await sequelize.query(
+        `UPDATE "IdTokens" SET "updatedAt" = :past ` +
+          `WHERE phone = :phone OR email = :mail`,
         {
-          phone,
-          email: mail,
-          name: "Quota User",
-          roles: ["Mentee"],
-        },
-        { transaction },
-      );
-
-      // Outbound system notifications do not count toward verification limits.
-      const templates = {
-        email: "E_114706970517",
-        domesticSms: "JCGmM2",
-        internationalSms: "2VFsY",
-      };
-      notifyModule.clearNotificationDedupeCache();
-      await notifyModule.notify(
-        "基础",
-        [user.id],
-        templates,
-        { subject: "系统通知", content: "测试内容" },
-        transaction,
-      );
-
-      for (let i = 0; i < 2; i++) {
-        await sendImpl("phone", phone, `198.18.10.${i + 1}`, transaction);
-        await sendImpl("email", mail, `198.18.20.${i + 1}`, transaction);
-        await sequelize.query(
-          `UPDATE "IdTokens" SET "updatedAt" = :past ` +
-            `WHERE phone = :phone OR email = :mail`,
-          {
-            replacements: {
-              past: moment().subtract(65, "seconds").toDate(),
-              phone,
-              mail,
-            },
-            transaction,
+          replacements: {
+            past: moment().subtract(65, "seconds").toDate(),
+            phone,
+            mail,
           },
-        );
-      }
-
-      // 3rd user-initiated verification code for phone and email is blocked.
-      for (const [idType, id] of [
-        ["phone", phone],
-        ["email", mail],
-      ] as const) {
-        let err: Error | undefined;
-        try {
-          await sendImpl(idType, id, "198.18.30.99", transaction);
-        } catch (e) {
-          err = e as Error;
-        }
-        expect(err?.message).to.equal(targetLimitMessage(idType));
-      }
-
-      // Outbound system SMS and email still go through without restriction.
-      smsStub.resetHistory();
-      emailStub.resetHistory();
-      notifyModule.clearNotificationDedupeCache();
-      await notifyModule.notify(
-        "基础",
-        [user.id],
-        templates,
-        { subject: "匹配成功通知", content: "导师已确认" },
-        transaction,
+          transaction,
+        },
       );
-      expect(smsStub.calledOnce).to.equal(true);
-      expect(emailStub.calledOnce).to.equal(true);
-    } finally {
-      if (prevLimit === undefined) {
-        delete process.env.OTP_TARGET_HOURLY_LIMIT;
-      } else {
-        process.env.OTP_TARGET_HOURLY_LIMIT = prevLimit;
-      }
     }
+
+    // Next user-initiated verification code for phone and email is blocked.
+    for (const [idType, id] of [
+      ["phone", phone],
+      ["email", mail],
+    ] as const) {
+      let err: Error | undefined;
+      try {
+        await sendImpl(idType, id, "198.18.30.99", transaction);
+      } catch (e) {
+        err = e as Error;
+      }
+      expect(err?.message).to.equal(targetLimitMessage(idType));
+    }
+
+    // Outbound system SMS and email still go through without restriction.
+    smsStub.resetHistory();
+    emailStub.resetHistory();
+    notifyModule.clearNotificationDedupeCache();
+    await notifyModule.notify(
+      "基础",
+      [user.id],
+      templates,
+      { subject: "匹配成功通知", content: "导师已确认" },
+      transaction,
+    );
+    expect(smsStub.calledOnce).to.equal(true);
+    expect(emailStub.calledOnce).to.equal(true);
   });
 
   it("rolls back quota reservation when SMS dispatch fails", async () => {
@@ -365,7 +356,7 @@ describe("sendImpl", () => {
     expect(dispatchErr?.message).to.equal("Submail failure");
 
     const count = await db.VerificationCodeSend.count({
-      where: { targetKey: computeTargetKey("phone", phone) },
+      where: { target: phone },
     });
     expect(count).to.equal(0);
   });

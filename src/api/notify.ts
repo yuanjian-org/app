@@ -37,7 +37,6 @@ function getDedupeKey(
   userIds: string[],
   templates: Templates,
   templateVariables: Record<string, string>,
-  options?: NotifyOptions,
 ): string {
   const sortedUserIds = [...userIds].sort();
   return JSON.stringify({
@@ -45,7 +44,6 @@ function getDedupeKey(
     userIds: sortedUserIds,
     templates,
     templateVariables,
-    ...(options?.skipSms ? { skipSms: true } : {}),
   });
 }
 
@@ -62,16 +60,10 @@ function cleanupRecentNotifications(now: number) {
   }
 }
 
-export type NotifyOptions = {
-  // When true, send only email and skip SMS (used for SMS quota alerts).
-  skipSms?: boolean;
-};
-
 export function notifyRolesIgnoreError(
   roles: Role[],
   subject: string,
   content: string,
-  options?: NotifyOptions,
 ) {
   const logError = (e: unknown) => {
     console.log(
@@ -83,7 +75,7 @@ export function notifyRolesIgnoreError(
     // without waiting for us.
     void sequelize.transaction(async (transaction) => {
       try {
-        await notifyRoles(roles, subject, content, transaction, options);
+        await notifyRoles(roles, subject, content, transaction);
       } catch (e) {
         logError(e);
       }
@@ -98,7 +90,6 @@ export async function notifyRoles(
   subject: string,
   content: string,
   transaction: Transaction,
-  options?: NotifyOptions,
 ) {
   const userIds: Set<string> = new Set();
   for (const role of roles) {
@@ -122,7 +113,6 @@ export async function notifyRoles(
       content,
     },
     transaction,
-    options,
   );
 }
 
@@ -135,7 +125,6 @@ export async function notify(
   templates: Templates,
   templateVariables: Record<string, string>,
   transaction: Transaction,
-  options?: NotifyOptions,
 ) {
   invariant(
     templates.email.trim().length > 0,
@@ -153,13 +142,7 @@ export async function notify(
   const now = Date.now();
   cleanupRecentNotifications(now);
 
-  const dedupeKey = getDedupeKey(
-    type,
-    userIds,
-    templates,
-    templateVariables,
-    options,
-  );
+  const dedupeKey = getDedupeKey(type, userIds, templates, templateVariables);
   const lastSent = recentNotifications.get(dedupeKey);
 
   if (lastSent && now - lastSent < dedupeWindowMs) {
@@ -184,16 +167,14 @@ export async function notify(
       !u.preference?.smsDisabled?.includes("基础") &&
       !u.preference?.smsDisabled?.includes(type),
   );
-  const smsPromise = options?.skipSms
-    ? Promise.resolve()
-    : sms(
-        templates.domesticSms,
-        templates.internationalSms,
-        smsUsers.map((u) => ({
-          to: u.phone!,
-          vars: templateVariables,
-        })),
-      );
+  const smsPromise = sms(
+    templates.domesticSms,
+    templates.internationalSms,
+    smsUsers.map((u) => ({
+      to: u.phone!,
+      vars: templateVariables,
+    })),
+  );
 
   const emailUsers = users.filter(
     (u) =>

@@ -204,8 +204,8 @@ describe("purgeOldData", () => {
       {
         channel: "sms",
         international: false,
-        targetKey: "old-target",
-        ipKey: "203.0.113.1",
+        target: "+8613800138001",
+        ip: "203.0.113.1",
         createdAt: new Date(now - 3 * oneDay),
       },
       { transaction },
@@ -214,8 +214,8 @@ describe("purgeOldData", () => {
       {
         channel: "sms",
         international: false,
-        targetKey: "recent-target",
-        ipKey: "203.0.113.1",
+        target: "+8613800138002",
+        ip: "203.0.113.1",
         createdAt: new Date(now - 12 * 3600 * 1000),
       },
       { transaction },

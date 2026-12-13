@@ -1,4 +1,3 @@
-import crypto from "crypto";
 import { QueryTypes, Transaction } from "sequelize";
 import db from "./database/db";
 import sequelize from "./database/sequelize";
@@ -8,29 +7,18 @@ import { notifyRolesIgnoreError } from "./notify";
 import { IdType } from "../shared/IdType";
 import { chinaPhonePrefix } from "../shared/strings/chinaPhonePrefix";
 
-export type SlidingWindowLimit = {
+type SlidingWindowLimit = {
   hour: number;
   day: number;
 };
 
-export type VerificationCodeLimits = {
-  perTarget: SlidingWindowLimit;
-  perIp: SlidingWindowLimit;
-  internationalSms: SlidingWindowLimit;
-  sms: SlidingWindowLimit;
-  email: SlidingWindowLimit;
-};
-
 /**
- * Default limits on user-initiated verification code (OTP) sends, protecting
- * the SMS and email quotas from being exhausted by attackers. Outbound system
+ * Limits on user-initiated verification code (OTP) sends, protecting the SMS
+ * and email quotas from being exhausted by attackers. Outbound system
  * notifications are neither limited nor counted. Windows are sliding: "hour"
  * is the last 60 minutes and "day" is the last 24 hours.
- *
- * Each limit can be overridden at runtime via OTP_*_HOURLY_LIMIT and
- * OTP_*_DAILY_LIMIT environment variables without redeploying.
  */
-export const defaultVerificationCodeLimits: VerificationCodeLimits = {
+export const verificationCodeLimits = {
   // Per phone number or email address. Stops flooding a single victim.
   perTarget: { hour: 5, day: 10 },
   // Per client IP (IPv6 bucketed by /64), tracked independently for SMS and
@@ -42,44 +30,9 @@ export const defaultVerificationCodeLimits: VerificationCodeLimits = {
   internationalSms: { hour: 10, day: 30 },
   // Site-wide, per channel. Bounds the worst-case cost of a distributed
   // attack using many IPs and many phone numbers or addresses.
-  sms: { hour: 200, day: 1000 },
-  email: { hour: 300, day: 1500 },
-};
-
-function parseLimitEnv(name: string, fallback: number): number {
-  const raw = process.env[name]?.trim();
-  if (!raw || !/^\d+$/.test(raw)) {
-    return fallback;
-  }
-  const parsed = Number(raw);
-  return Number.isSafeInteger(parsed) ? parsed : fallback;
-}
-
-export function getVerificationCodeLimits(): VerificationCodeLimits {
-  const d = defaultVerificationCodeLimits;
-  return {
-    perTarget: {
-      hour: parseLimitEnv("OTP_TARGET_HOURLY_LIMIT", d.perTarget.hour),
-      day: parseLimitEnv("OTP_TARGET_DAILY_LIMIT", d.perTarget.day),
-    },
-    perIp: {
-      hour: parseLimitEnv("OTP_IP_HOURLY_LIMIT", d.perIp.hour),
-      day: parseLimitEnv("OTP_IP_DAILY_LIMIT", d.perIp.day),
-    },
-    internationalSms: {
-      hour: parseLimitEnv("OTP_INTL_SMS_HOURLY_LIMIT", d.internationalSms.hour),
-      day: parseLimitEnv("OTP_INTL_SMS_DAILY_LIMIT", d.internationalSms.day),
-    },
-    sms: {
-      hour: parseLimitEnv("OTP_SMS_HOURLY_LIMIT", d.sms.hour),
-      day: parseLimitEnv("OTP_SMS_DAILY_LIMIT", d.sms.day),
-    },
-    email: {
-      hour: parseLimitEnv("OTP_EMAIL_HOURLY_LIMIT", d.email.hour),
-      day: parseLimitEnv("OTP_EMAIL_DAILY_LIMIT", d.email.day),
-    },
-  };
-}
+  sms: { hour: 100, day: 500 },
+  email: { hour: 100, day: 500 },
+} as const;
 
 export const verificationCodeTooFrequentMessage =
   "验证码发送过于频繁，请稍后再试。";
@@ -130,24 +83,19 @@ const maxConcurrentSends: Record<SiteWideScope, number> = {
  */
 export const lastSiteWideAlertMs = new Map<SiteWideScope, number>();
 
-function alertSiteWideLimit(
-  scope: SiteWideScope,
-  limit: SlidingWindowLimit,
-  nowMs: number,
-) {
+function alertSiteWideLimit(scope: SiteWideScope, nowMs: number) {
   const last = lastSiteWideAlertMs.get(scope);
   if (last !== undefined && nowMs - last < alertIntervalMs) return;
   lastSiteWideAlertMs.set(scope, nowMs);
 
+  const limit = verificationCodeLimits[scope];
   const name = siteWideScopeNames[scope];
-  // Email admins only (skipSms: true) so alerting never consumes SMS quota.
   notifyRolesIgnoreError(
     ["SystemAlertSubscriber"],
     `${name}验证码发送量已达上限`,
     `${name}验证码发送量已达上限（每小时 ${limit.hour} 条，每天 ` +
       `${limit.day} 条），新的${name}验证码请求将被拒绝，直至用量回落。` +
       "请检查是否存在恶意请求。",
-    { skipSms: true },
   );
 }
 
@@ -155,12 +103,8 @@ export function isInternationalPhone(phone: string): boolean {
   return !phone.startsWith(chinaPhonePrefix);
 }
 
-export function computeTargetKey(idType: IdType, id: string): string {
-  const normalized = idType === "email" ? id.trim().toLowerCase() : id.trim();
-  return crypto
-    .createHash("sha256")
-    .update(`${idType}:${normalized}`)
-    .digest("hex");
+export function normalizeTarget(idType: IdType, id: string): string {
+  return idType === "email" ? id.trim().toLowerCase() : id.trim();
 }
 
 async function tryAcquireLock(
@@ -190,10 +134,10 @@ export async function acquireVerificationCodeSendLocks({
   ip: string | undefined;
   transaction: Transaction;
 }): Promise<void> {
-  const targetKey = computeTargetKey(idType, id);
+  const target = normalizeTarget(idType, id);
   const ipKey = normalizeIp(ip);
   const lockKeys = [
-    `verification-code:target:${targetKey}`,
+    `verification-code:target:${idType}:${target}`,
     ...(ipKey ? [`verification-code:ip:${ipKey}`] : []),
   ].sort();
 
@@ -204,48 +148,30 @@ export async function acquireVerificationCodeSendLocks({
   }
 }
 
-function effectiveSlotCount(
-  scope: SiteWideScope,
-  limit: SlidingWindowLimit,
-): number {
-  const minWindow = Math.min(limit.hour, limit.day);
-  return Math.min(maxConcurrentSends[scope], Math.max(1, minWindow));
-}
-
 async function acquireInflightSlot(
   scope: SiteWideScope,
-  limit: SlidingWindowLimit,
-  nowMs: number,
   transaction: Transaction,
 ): Promise<number> {
-  if (limit.hour <= 0 || limit.day <= 0) {
-    alertSiteWideLimit(scope, limit, nowMs);
-    throw generalBadRequestError(siteWideLimitMessage(scope));
-  }
-  const totalSlots = effectiveSlotCount(scope, limit);
+  const totalSlots = maxConcurrentSends[scope];
   for (let slot = 0; slot < totalSlots; slot++) {
     const key = `verification-code:inflight:${scope}:${slot}`;
     if (await tryAcquireLock(key, transaction)) {
       return slot;
     }
   }
-  if (totalSlots >= Math.min(limit.hour, limit.day)) {
-    alertSiteWideLimit(scope, limit, nowMs);
-  }
   throw generalBadRequestError(siteWideLimitMessage(scope));
 }
 
 /**
  * Enforces a site-wide limit without blocking or overshooting. When fewer than
- * totalSlots sends remain before the ceiling, this transaction locks
- * (totalSlots - remaining) additional slots so committed plus in-flight sends
- * can never exceed the ceiling.
+ * maxConcurrentSends[scope] sends remain before the ceiling, this transaction
+ * locks (maxConcurrentSends[scope] - remaining) additional slots so committed
+ * plus in-flight sends can never exceed the ceiling.
  */
 async function enforceSiteWideLimit({
   scope,
   hourCount,
   dayCount,
-  limit,
   heldSlot,
   nowMs,
   transaction,
@@ -253,18 +179,18 @@ async function enforceSiteWideLimit({
   scope: SiteWideScope;
   hourCount: number;
   dayCount: number;
-  limit: SlidingWindowLimit;
   heldSlot: number;
   nowMs: number;
   transaction: Transaction;
 }): Promise<void> {
+  const limit = verificationCodeLimits[scope];
   const remaining = Math.min(limit.hour - hourCount, limit.day - dayCount);
   if (remaining <= 0) {
-    alertSiteWideLimit(scope, limit, nowMs);
+    alertSiteWideLimit(scope, nowMs);
     throw generalBadRequestError(siteWideLimitMessage(scope));
   }
 
-  const totalSlots = effectiveSlotCount(scope, limit);
+  const totalSlots = maxConcurrentSends[scope];
   if (remaining >= totalSlots) {
     return;
   }
@@ -279,7 +205,7 @@ async function enforceSiteWideLimit({
     }
   }
   if (extraAcquired < neededExtra) {
-    alertSiteWideLimit(scope, limit, nowMs);
+    alertSiteWideLimit(scope, nowMs);
     throw generalBadRequestError(siteWideLimitMessage(scope));
   }
 }
@@ -317,35 +243,24 @@ export async function reserveVerificationCodeSend({
 }): Promise<void> {
   const channel = idType === "phone" ? "sms" : "email";
   const international = idType === "phone" && isInternationalPhone(id);
-  const targetKey = computeTargetKey(idType, id);
+  const target = normalizeTarget(idType, id);
   const ipKey = normalizeIp(ip) ?? null;
 
-  const limits = getVerificationCodeLimits();
   await acquireVerificationCodeSendLocks({ idType, id, ip, transaction });
-  const channelSlot = await acquireInflightSlot(
-    channel,
-    limits[channel],
-    nowMs,
-    transaction,
-  );
+  const channelSlot = await acquireInflightSlot(channel, transaction);
   const intlSlot = international
-    ? await acquireInflightSlot(
-        "internationalSms",
-        limits.internationalSms,
-        nowMs,
-        transaction,
-      )
+    ? await acquireInflightSlot("internationalSms", transaction)
     : -1;
 
   const [raw] = await sequelize.query<Record<keyof Counts, string>>(
     `
     SELECT
-      COUNT(*) FILTER (WHERE "targetKey" = :targetKey
+      COUNT(*) FILTER (WHERE "target" = :target
         AND "createdAt" > :hourAgo) AS "targetHour",
-      COUNT(*) FILTER (WHERE "targetKey" = :targetKey) AS "targetDay",
-      COUNT(*) FILTER (WHERE "ipKey" = :ipKey
+      COUNT(*) FILTER (WHERE "target" = :target) AS "targetDay",
+      COUNT(*) FILTER (WHERE "ip" = :ipKey
         AND "createdAt" > :hourAgo) AS "ipHour",
-      COUNT(*) FILTER (WHERE "ipKey" = :ipKey) AS "ipDay",
+      COUNT(*) FILTER (WHERE "ip" = :ipKey) AS "ipDay",
       COUNT(*) FILTER (WHERE "international"
         AND "createdAt" > :hourAgo) AS "internationalHour",
       COUNT(*) FILTER (WHERE "international") AS "internationalDay",
@@ -356,7 +271,7 @@ export async function reserveVerificationCodeSend({
     `,
     {
       replacements: {
-        targetKey,
+        target,
         ipKey,
         channel,
         hourAgo: new Date(nowMs - hourMs),
@@ -373,10 +288,10 @@ export async function reserveVerificationCodeSend({
   const exceeds = (hour: number, day: number, limit: SlidingWindowLimit) =>
     hour >= limit.hour || day >= limit.day;
 
-  if (exceeds(c.targetHour, c.targetDay, limits.perTarget)) {
+  if (exceeds(c.targetHour, c.targetDay, verificationCodeLimits.perTarget)) {
     throw generalBadRequestError(targetLimitMessage(idType));
   }
-  if (ipKey && exceeds(c.ipHour, c.ipDay, limits.perIp)) {
+  if (ipKey && exceeds(c.ipHour, c.ipDay, verificationCodeLimits.perIp)) {
     throw generalBadRequestError(verificationCodeIpLimitMessage);
   }
   if (international) {
@@ -384,7 +299,6 @@ export async function reserveVerificationCodeSend({
       scope: "internationalSms",
       hourCount: c.internationalHour,
       dayCount: c.internationalDay,
-      limit: limits.internationalSms,
       heldSlot: intlSlot,
       nowMs,
       transaction,
@@ -394,7 +308,6 @@ export async function reserveVerificationCodeSend({
     scope: channel,
     hourCount: c.channelHour,
     dayCount: c.channelDay,
-    limit: limits[channel],
     heldSlot: channelSlot,
     nowMs,
     transaction,
@@ -404,8 +317,8 @@ export async function reserveVerificationCodeSend({
     {
       channel,
       international,
-      targetKey,
-      ipKey,
+      target,
+      ip: ipKey,
       createdAt: new Date(nowMs),
     },
     { transaction },
