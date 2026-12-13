@@ -156,7 +156,7 @@ const managerDropdownMenuItems: DropdownMenuItem[] = [
   {
     name: "验证码配额",
     action: "/verification-limits",
-    roles: ["UserAdmin", "MentorshipAdmin"],
+    roles: "UserAdmin",
   },
   {
     name: "全局设置",

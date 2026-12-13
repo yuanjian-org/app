@@ -1166,22 +1166,27 @@ describe("idTokens limit admin endpoints", () => {
     });
   }
 
-  it("enforces admin roles for getLimits and setLimitLift", async () => {
+  it("allows only UserAdmin and forbids MentorshipAdmin", async () => {
     const sessionStub = sinon.stub(nextAuthNext, "getServerSession");
     sessionStub.resolves({
       expires: new Date(Date.now() + 60000).toISOString(),
-      me: { id: "u1", roles: ["Mentee"] },
+      me: { id: "u1", roles: ["MentorshipAdmin"] },
     } as Session);
 
     const caller = makeCaller();
-    let forbiddenErr: unknown;
-    try {
-      await caller.getLimits();
-    } catch (err) {
-      forbiddenErr = err;
+    for (const action of [
+      () => caller.getLimits(),
+      () => caller.setLimitLift({ key: testKey, lifted: true }),
+    ]) {
+      let forbiddenErr: unknown;
+      try {
+        await action();
+      } catch (err) {
+        forbiddenErr = err;
+      }
+      expect(forbiddenErr).to.be.instanceOf(TRPCError);
+      expect((forbiddenErr as TRPCError).code).to.equal("FORBIDDEN");
     }
-    expect(forbiddenErr).to.be.instanceOf(TRPCError);
-    expect((forbiddenErr as TRPCError).code).to.equal("FORBIDDEN");
 
     sessionStub.resolves({
       expires: new Date(Date.now() + 60000).toISOString(),

@@ -393,20 +393,15 @@ export async function setEmailImpl(
   await db.User.update({ email }, { where: { id: myId }, transaction });
 }
 
-const limitAdminRoles: ("UserAdmin" | "MentorshipAdmin")[] = [
-  "UserAdmin",
-  "MentorshipAdmin",
-];
-
 const getLimits = procedure
-  .use(authUser(limitAdminRoles))
+  .use(authUser("UserAdmin"))
   .output(zVerificationLimitUsage)
   .query(async () => {
     return await getVerificationCodeLimitUsage();
   });
 
 const setLimitLift = procedure
-  .use(authUser(limitAdminRoles))
+  .use(authUser("UserAdmin"))
   .input(z.object({ key: zVerificationLimitKey, lifted: z.boolean() }))
   .mutation(async ({ input }) => {
     await setVerificationCodeLimitLift(input);
