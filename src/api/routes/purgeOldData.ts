@@ -44,4 +44,13 @@ export async function purgeOldData(transaction?: Transaction) {
     },
     transaction,
   });
+
+  await db.VerificationCodeLimitLift.destroy({
+    where: {
+      expiresAt: {
+        [Op.lt]: new Date(now - 86400000), // expired > 1 day ago
+      },
+    },
+    transaction,
+  });
 }

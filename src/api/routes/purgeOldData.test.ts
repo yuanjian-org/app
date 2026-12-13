@@ -228,5 +228,34 @@ describe("purgeOldData", () => {
       transaction,
     });
     expect(remaining.map((r) => r.id)).to.deep.equal([withinMonthSend.id]);
+
+    const expiredLift = await db.VerificationCodeLimitLift.create(
+      {
+        scope: "target",
+        channel: "sms",
+        subject: "+8613800138099",
+        window: "hour",
+        expiresAt: new Date(now - 2 * oneDay),
+      },
+      { transaction },
+    );
+    const activeLift = await db.VerificationCodeLimitLift.create(
+      {
+        scope: "target",
+        channel: "sms",
+        subject: "+8613800138098",
+        window: "day",
+        expiresAt: new Date(now + 3600 * 1000),
+      },
+      { transaction },
+    );
+
+    await purgeOldData(transaction);
+
+    const remainingLifts = await db.VerificationCodeLimitLift.findAll({
+      where: { id: [expiredLift.id, activeLift.id] },
+      transaction,
+    });
+    expect(remainingLifts.map((r) => r.id)).to.deep.equal([activeLift.id]);
   });
 });

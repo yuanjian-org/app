@@ -1,6 +1,6 @@
 import { expect } from "chai";
 import sinon from "sinon";
-import { ip, normalizeIp } from "./ip";
+import { ip, isValidIpBucket, normalizeIp } from "./ip";
 
 describe("ip() middleware", () => {
   let envProxySettings: string | undefined;
@@ -76,6 +76,10 @@ describe("normalizeIp()", () => {
     expect(normalizeIp("::FFFF:cb00:7107")).to.equal("203.0.113.7");
     expect(normalizeIp("2001:db8:1:2:3:4:5:6")).to.equal("2001:db8:1:2::/64");
     expect(normalizeIp("2001:DB8:1:2::abcd")).to.equal("2001:db8:1:2::/64");
+    expect(normalizeIp("2001:db8:1:2::/64")).to.equal("2001:db8:1:2::/64");
+    expect(normalizeIp("2001:DB8:0001:0002::/64")).to.equal(
+      "2001:db8:1:2::/64",
+    );
     expect(normalizeIp("2001:db8::1")).to.equal("2001:db8:0:0::/64");
     expect(normalizeIp("fe80::1%eth0")).to.equal("fe80:0:0:0::/64");
     expect(normalizeIp("64:ff9b::198.51.100.1")).to.equal("64:ff9b:0:0::/64");
@@ -83,5 +87,11 @@ describe("normalizeIp()", () => {
     expect(normalizeIp("   ")).to.equal(undefined);
     expect(normalizeIp(undefined)).to.equal(undefined);
     expect(normalizeIp("a".repeat(200))).to.equal(undefined);
+
+    expect(isValidIpBucket("203.0.113.7")).to.equal(true);
+    expect(isValidIpBucket("2001:db8:1:2::1")).to.equal(true);
+    expect(isValidIpBucket("2001:db8:1:2::/64")).to.equal(true);
+    expect(isValidIpBucket("not-an-ip")).to.equal(false);
+    expect(isValidIpBucket("")).to.equal(false);
   });
 });
