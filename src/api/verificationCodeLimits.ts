@@ -1,5 +1,4 @@
 import { Op, QueryTypes, Transaction } from "sequelize";
-import { z } from "zod";
 import db from "./database/db";
 import sequelize from "./database/sequelize";
 import { generalBadRequestError } from "./errors";
@@ -8,15 +7,22 @@ import { notifyRolesIgnoreError } from "./notify";
 import getBaseUrl from "../shared/getBaseUrl";
 import { IdType } from "../shared/IdType";
 import { chinaPhonePrefix } from "../shared/strings/chinaPhonePrefix";
+import {
+  LimitChannel,
+  LimitScope,
+  LimitWindow,
+  SiteWideLimitScope,
+  VerificationLimitKey,
+  VerificationLimitUsage,
+  WindowUsage,
+  zVerificationLimitKey,
+} from "../shared/VerificationCodeLimit";
 
 type SlidingWindowLimit = {
   hour: number;
   day: number;
   month?: number;
 };
-
-type LimitChannel = "sms" | "email";
-type LimitWindowName = "hour" | "day" | "month";
 
 /**
  * Limits on user-initiated verification code (OTP) sends, protecting the SMS
@@ -51,7 +57,7 @@ export function targetLimitMessage(idType: IdType): string {
   return `该${label}的验证码发送次数已达上限，请稍后再试。`;
 }
 
-export type SiteWideScope = "sms" | "internationalSms" | "email";
+export type SiteWideScope = SiteWideLimitScope;
 
 const siteWideScopeNames: Record<SiteWideScope, string> = {
   sms: "短信",
@@ -72,7 +78,7 @@ const dayMs = 24 * hourMs;
 const monthMs = 30 * dayMs;
 const alertIntervalMs = hourMs;
 
-const windowDurationsMs: Record<LimitWindowName, number> = {
+const windowDurationsMs: Record<LimitWindow, number> = {
   hour: hourMs,
   day: dayMs,
   month: monthMs,
@@ -191,7 +197,7 @@ async function enforceSiteWideLimit({
   hourCount,
   dayCount,
   monthCount,
-  lifted,
+  isLifted,
   heldSlot,
   nowMs,
   transaction,
@@ -200,16 +206,16 @@ async function enforceSiteWideLimit({
   hourCount: number;
   dayCount: number;
   monthCount: number;
-  lifted: Set<string>;
+  isLifted: (scope: LimitScope, window: LimitWindow) => boolean;
   heldSlot: number;
   nowMs: number;
   transaction: Transaction;
 }): Promise<void> {
   const limit: SlidingWindowLimit = verificationCodeLimits[scope];
   const remaining = Math.min(
-    lifted.has(`${scope}:hour`) ? Infinity : limit.hour - hourCount,
-    lifted.has(`${scope}:day`) ? Infinity : limit.day - dayCount,
-    limit.month !== undefined && !lifted.has(`${scope}:month`)
+    isLifted(scope, "hour") ? Infinity : limit.hour - hourCount,
+    isLifted(scope, "day") ? Infinity : limit.day - dayCount,
+    limit.month !== undefined && !isLifted(scope, "month")
       ? limit.month - monthCount
       : Infinity,
   );
@@ -280,26 +286,24 @@ export async function reserveVerificationCodeSend({
     ? await acquireInflightSlot("internationalSms", transaction)
     : -1;
 
-  const candidateKeys = [
-    `${channel}:hour`,
-    `${channel}:day`,
-    `${channel}:month`,
-    `target:${channel}:${target}:hour`,
-    `target:${channel}:${target}:day`,
-    ...(international ? ["internationalSms:hour", "internationalSms:day"] : []),
-    ...(ipKey
-      ? [`ip:${channel}:${ipKey}:hour`, `ip:${channel}:${ipKey}:day`]
-      : []),
-  ];
-  const liftedRows = await db.VerificationCodeLimitLift.findAll({
-    attributes: ["key"],
+  const liftRows = await db.VerificationCodeLimitLift.findAll({
+    attributes: ["scope", "window"],
     where: {
-      key: { [Op.in]: candidateKeys },
+      channel,
       expiresAt: { [Op.gt]: new Date(nowMs) },
+      [Op.or]: [
+        { scope: channel, subject: "" },
+        ...(international
+          ? [{ scope: "internationalSms" as const, subject: "" }]
+          : []),
+        { scope: "target" as const, subject: target },
+        ...(ipKey ? [{ scope: "ip" as const, subject: ipKey }] : []),
+      ],
     },
     transaction,
   });
-  const lifted = new Set(liftedRows.map((r) => r.key));
+  const isLifted = (scope: LimitScope, window: LimitWindow) =>
+    liftRows.some((r) => r.scope === scope && r.window === window);
 
   const [raw] = await sequelize.query<Record<keyof Counts, string>>(
     `
@@ -340,17 +344,17 @@ export async function reserveVerificationCodeSend({
   ) as Counts;
 
   const exceeds = (
-    prefix: string,
+    scope: "target" | "ip",
     hour: number,
     day: number,
     limit: SlidingWindowLimit,
   ) =>
-    (!lifted.has(`${prefix}:hour`) && hour >= limit.hour) ||
-    (!lifted.has(`${prefix}:day`) && day >= limit.day);
+    (!isLifted(scope, "hour") && hour >= limit.hour) ||
+    (!isLifted(scope, "day") && day >= limit.day);
 
   if (
     exceeds(
-      `target:${channel}:${target}`,
+      "target",
       c.targetHour,
       c.targetDay,
       verificationCodeLimits.perTarget,
@@ -358,15 +362,7 @@ export async function reserveVerificationCodeSend({
   ) {
     throw generalBadRequestError(targetLimitMessage(idType));
   }
-  if (
-    ipKey &&
-    exceeds(
-      `ip:${channel}:${ipKey}`,
-      c.ipHour,
-      c.ipDay,
-      verificationCodeLimits.perIp,
-    )
-  ) {
+  if (ipKey && exceeds("ip", c.ipHour, c.ipDay, verificationCodeLimits.perIp)) {
     throw generalBadRequestError(verificationCodeIpLimitMessage);
   }
   if (international) {
@@ -375,7 +371,7 @@ export async function reserveVerificationCodeSend({
       hourCount: c.internationalHour,
       dayCount: c.internationalDay,
       monthCount: 0,
-      lifted,
+      isLifted,
       heldSlot: intlSlot,
       nowMs,
       transaction,
@@ -386,7 +382,7 @@ export async function reserveVerificationCodeSend({
     hourCount: c.channelHour,
     dayCount: c.channelDay,
     monthCount: c.channelMonth,
-    lifted,
+    isLifted,
     heldSlot: channelSlot,
     nowMs,
     transaction,
@@ -404,31 +400,39 @@ export async function reserveVerificationCodeSend({
   );
 }
 
-const siteKeyRegex = /^(sms|internationalSms|email):(hour|day|month)$/;
-const scopedKeyRegex = /^(target|ip):(sms|email):(.+):(hour|day)$/;
+type LiftRowKey = {
+  scope: LimitScope;
+  channel: LimitChannel;
+  subject: string;
+  window: LimitWindow;
+};
 
-function parseLiftKey(key: string): {
-  window: LimitWindowName;
-  siteScope?: SiteWideScope;
-} {
-  if (key.length > 320) {
-    throw generalBadRequestError("无效的配额项。");
+function toLiftRowKey(key: VerificationLimitKey): LiftRowKey {
+  switch (key.scope) {
+    case "sms":
+    case "internationalSms":
+      return {
+        scope: key.scope,
+        channel: "sms",
+        subject: "",
+        window: key.window,
+      };
+    case "email":
+      return {
+        scope: "email",
+        channel: "email",
+        subject: "",
+        window: key.window,
+      };
+    case "target":
+    case "ip":
+      return {
+        scope: key.scope,
+        channel: key.channel,
+        subject: key.subject,
+        window: key.window,
+      };
   }
-  const site = siteKeyRegex.exec(key);
-  if (site) {
-    if (site[1] === "internationalSms" && site[2] === "month") {
-      throw generalBadRequestError("无效的配额项。");
-    }
-    return {
-      window: site[2] as LimitWindowName,
-      siteScope: site[1] as SiteWideScope,
-    };
-  }
-  const scoped = scopedKeyRegex.exec(key);
-  if (scoped) {
-    return { window: scoped[4] as LimitWindowName };
-  }
-  throw generalBadRequestError("无效的配额项。");
 }
 
 /**
@@ -441,66 +445,37 @@ export async function setVerificationCodeLimitLift({
   nowMs = Date.now(),
   transaction,
 }: {
-  key: string;
+  key: VerificationLimitKey;
   lifted: boolean;
   nowMs?: number;
   transaction?: Transaction;
 }): Promise<void> {
-  const { window, siteScope } = parseLiftKey(key);
+  const parsed = zVerificationLimitKey.safeParse(key);
+  if (!parsed.success) {
+    throw generalBadRequestError("无效的配额项。");
+  }
+  const validKey = parsed.data;
+  const rowKey = toLiftRowKey(validKey);
   if (lifted) {
-    const expiresAt = new Date(nowMs + windowDurationsMs[window]);
+    const expiresAt = new Date(nowMs + windowDurationsMs[validKey.window]);
     await db.VerificationCodeLimitLift.upsert(
-      { key, expiresAt },
+      { ...rowKey, expiresAt },
       { transaction },
     );
   } else {
     await db.VerificationCodeLimitLift.destroy({
-      where: { key },
+      where: rowKey,
       transaction,
     });
-    if (siteScope) {
-      lastSiteWideAlertMs.delete(siteScope);
+    if (
+      validKey.scope === "sms" ||
+      validKey.scope === "internationalSms" ||
+      validKey.scope === "email"
+    ) {
+      lastSiteWideAlertMs.delete(validKey.scope);
     }
   }
 }
-
-const zWindowUsage = z.object({
-  key: z.string(),
-  count: z.number(),
-  limit: z.number(),
-  liftedUntil: z.string().nullable(),
-});
-type WindowUsage = z.infer<typeof zWindowUsage>;
-
-export const zVerificationLimitUsage = z.object({
-  siteWide: z.array(
-    z.object({
-      scope: z.enum(["sms", "internationalSms", "email"]),
-      hour: zWindowUsage,
-      day: zWindowUsage,
-      month: zWindowUsage.nullable(),
-    }),
-  ),
-  targets: z.array(
-    z.object({
-      channel: z.enum(["sms", "email"]),
-      target: z.string(),
-      userId: z.string().nullable(),
-      userName: z.string().nullable(),
-      hour: zWindowUsage,
-      day: zWindowUsage,
-    }),
-  ),
-  ips: z.array(
-    z.object({
-      channel: z.enum(["sms", "email"]),
-      ip: z.string(),
-      hour: zWindowUsage,
-      day: zWindowUsage,
-    }),
-  ),
-});
-export type VerificationLimitUsage = z.infer<typeof zVerificationLimitUsage>;
 
 /**
  * Returns current usage and active temporary lifts across site-wide,
@@ -523,9 +498,6 @@ export async function getVerificationCodeLimitUsage({
     where: { expiresAt: { [Op.gt]: new Date(nowMs) } },
     transaction,
   });
-  const lifts = new Map(
-    liftRows.map((r) => [r.key, r.expiresAt.toISOString()]),
-  );
 
   const [site] = await sequelize.query<Record<string, string>>(
     `
@@ -592,78 +564,99 @@ export async function getVerificationCodeLimitUsage({
     { replacements, type: QueryTypes.SELECT, transaction },
   );
 
-  const targetMap = new Map(
-    targetRows.map((r) => [
-      `${r.channel}:${r.target}`,
-      {
+  const targetsList = targetRows.map((r) => ({
+    channel: r.channel,
+    target: r.target,
+    hour: Number(r.hourCount),
+    day: Number(r.dayCount),
+  }));
+  const ipsList = ipRows.map((r) => ({
+    channel: r.channel,
+    ip: r.ip,
+    hour: Number(r.hourCount),
+    day: Number(r.dayCount),
+  }));
+
+  for (const r of liftRows) {
+    if (
+      r.scope === "target" &&
+      !targetsList.some(
+        (t) => t.channel === r.channel && t.target === r.subject,
+      )
+    ) {
+      targetsList.push({
         channel: r.channel,
-        target: r.target,
-        hour: Number(r.hourCount),
-        day: Number(r.dayCount),
-      },
-    ]),
-  );
-  const ipMap = new Map(
-    ipRows.map((r) => [
-      `${r.channel}:${r.ip}`,
-      {
-        channel: r.channel,
-        ip: r.ip,
-        hour: Number(r.hourCount),
-        day: Number(r.dayCount),
-      },
-    ]),
-  );
-  for (const key of lifts.keys()) {
-    const m = scopedKeyRegex.exec(key);
-    if (!m) continue;
-    const kind = m[1];
-    const channel = m[2] as LimitChannel;
-    const subject = m[3];
-    const mapKey = `${channel}:${subject}`;
-    if (kind === "target" && !targetMap.has(mapKey)) {
-      targetMap.set(mapKey, { channel, target: subject, hour: 0, day: 0 });
-    } else if (kind === "ip" && !ipMap.has(mapKey)) {
-      ipMap.set(mapKey, { channel, ip: subject, hour: 0, day: 0 });
+        target: r.subject,
+        hour: 0,
+        day: 0,
+      });
+    } else if (
+      r.scope === "ip" &&
+      !ipsList.some((x) => x.channel === r.channel && x.ip === r.subject)
+    ) {
+      ipsList.push({ channel: r.channel, ip: r.subject, hour: 0, day: 0 });
     }
   }
 
-  const phones = [...targetMap.values()]
+  const phones = targetsList
     .filter((t) => t.channel === "sms")
     .map((t) => t.target);
-  const emails = [...targetMap.values()]
+  const emails = targetsList
     .filter((t) => t.channel === "email")
     .map((t) => t.target);
-  const userByTarget = new Map<string, { id: string; name: string | null }>();
-  if (phones.length > 0 || emails.length > 0) {
-    const users = await db.User.findAll({
-      attributes: ["id", "name", "phone", "email"],
-      where: {
-        mergedTo: null,
-        [Op.or]: [
-          ...(phones.length > 0 ? [{ phone: { [Op.in]: phones } }] : []),
-          ...(emails.length > 0
-            ? [
-                sequelize.where(sequelize.fn("LOWER", sequelize.col("email")), {
-                  [Op.in]: emails,
-                }),
-              ]
-            : []),
-        ],
-      },
-      transaction,
-    });
-    for (const u of users) {
-      if (u.phone) userByTarget.set(`sms:${u.phone}`, u);
-      if (u.email) userByTarget.set(`email:${u.email.toLowerCase()}`, u);
-    }
-  }
+  const matchedUsers: {
+    id: string;
+    name: string | null;
+    phone: string | null;
+    email: string | null;
+  }[] =
+    phones.length === 0 && emails.length === 0
+      ? []
+      : await db.User.findAll({
+          attributes: ["id", "name", "phone", "email"],
+          where: {
+            mergedTo: null,
+            [Op.or]: [
+              ...(phones.length > 0 ? [{ phone: { [Op.in]: phones } }] : []),
+              ...(emails.length > 0
+                ? [
+                    sequelize.where(
+                      sequelize.fn("LOWER", sequelize.col("email")),
+                      { [Op.in]: emails },
+                    ),
+                  ]
+                : []),
+            ],
+          },
+          transaction,
+        });
 
-  const win = (key: string, count: number, limit: number): WindowUsage => ({
+  const findUser = (channel: LimitChannel, target: string) =>
+    channel === "sms"
+      ? matchedUsers.find((u) => u.phone === target)
+      : matchedUsers.find((u) => u.email?.toLowerCase() === target);
+
+  const findLiftedUntil = (key: VerificationLimitKey): string | null => {
+    const k = toLiftRowKey(key);
+    const match = liftRows.find(
+      (r) =>
+        r.scope === k.scope &&
+        r.channel === k.channel &&
+        r.subject === k.subject &&
+        r.window === k.window,
+    );
+    return match ? match.expiresAt.toISOString() : null;
+  };
+
+  const win = (
+    key: VerificationLimitKey,
+    count: number,
+    limit: number,
+  ): WindowUsage => ({
     key,
     count,
     limit,
-    liftedUntil: lifts.get(key) ?? null,
+    liftedUntil: findLiftedUntil(key),
   });
   const rank = (row: { hour: WindowUsage; day: WindowUsage }) =>
     (!row.hour.liftedUntil && row.hour.count >= row.hour.limit) ||
@@ -687,19 +680,31 @@ export async function getVerificationCodeLimitUsage({
     siteWide: [
       {
         scope: "sms",
-        hour: win("sms:hour", Number(site.smsHour), L.sms.hour),
-        day: win("sms:day", Number(site.smsDay), L.sms.day),
-        month: win("sms:month", Number(site.smsMonth), L.sms.month),
+        hour: win(
+          { scope: "sms", window: "hour" },
+          Number(site.smsHour),
+          L.sms.hour,
+        ),
+        day: win(
+          { scope: "sms", window: "day" },
+          Number(site.smsDay),
+          L.sms.day,
+        ),
+        month: win(
+          { scope: "sms", window: "month" },
+          Number(site.smsMonth),
+          L.sms.month,
+        ),
       },
       {
         scope: "internationalSms",
         hour: win(
-          "internationalSms:hour",
+          { scope: "internationalSms", window: "hour" },
           Number(site.intlHour),
           L.internationalSms.hour,
         ),
         day: win(
-          "internationalSms:day",
+          { scope: "internationalSms", window: "day" },
           Number(site.intlDay),
           L.internationalSms.day,
         ),
@@ -707,35 +712,69 @@ export async function getVerificationCodeLimitUsage({
       },
       {
         scope: "email",
-        hour: win("email:hour", Number(site.emailHour), L.email.hour),
-        day: win("email:day", Number(site.emailDay), L.email.day),
-        month: win("email:month", Number(site.emailMonth), L.email.month),
+        hour: win(
+          { scope: "email", window: "hour" },
+          Number(site.emailHour),
+          L.email.hour,
+        ),
+        day: win(
+          { scope: "email", window: "day" },
+          Number(site.emailDay),
+          L.email.day,
+        ),
+        month: win(
+          { scope: "email", window: "month" },
+          Number(site.emailMonth),
+          L.email.month,
+        ),
       },
     ],
     targets: sortRows(
-      [...targetMap.values()].map((t) => {
-        const prefix = `target:${t.channel}:${t.target}`;
-        const u = userByTarget.get(`${t.channel}:${t.target}`);
+      targetsList.map((t) => {
+        const u = findUser(t.channel, t.target);
         return {
           channel: t.channel,
           target: t.target,
           userId: u?.id ?? null,
           userName: u?.name ?? null,
-          hour: win(`${prefix}:hour`, t.hour, L.perTarget.hour),
-          day: win(`${prefix}:day`, t.day, L.perTarget.day),
+          hour: win(
+            {
+              scope: "target",
+              channel: t.channel,
+              subject: t.target,
+              window: "hour",
+            },
+            t.hour,
+            L.perTarget.hour,
+          ),
+          day: win(
+            {
+              scope: "target",
+              channel: t.channel,
+              subject: t.target,
+              window: "day",
+            },
+            t.day,
+            L.perTarget.day,
+          ),
         };
       }),
     ),
     ips: sortRows(
-      [...ipMap.values()].map((r) => {
-        const prefix = `ip:${r.channel}:${r.ip}`;
-        return {
-          channel: r.channel,
-          ip: r.ip,
-          hour: win(`${prefix}:hour`, r.hour, L.perIp.hour),
-          day: win(`${prefix}:day`, r.day, L.perIp.day),
-        };
-      }),
+      ipsList.map((r) => ({
+        channel: r.channel,
+        ip: r.ip,
+        hour: win(
+          { scope: "ip", channel: r.channel, subject: r.ip, window: "hour" },
+          r.hour,
+          L.perIp.hour,
+        ),
+        day: win(
+          { scope: "ip", channel: r.channel, subject: r.ip, window: "day" },
+          r.day,
+          L.perIp.day,
+        ),
+      })),
     ),
   };
 }

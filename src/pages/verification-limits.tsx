@@ -18,19 +18,17 @@ import { widePage } from "AppPage";
 import getI18nProps from "components/getI18nProps";
 import Loader from "components/Loader";
 import PageBreadcrumb from "components/PageBreadcrumb";
+import _ from "lodash";
 import moment from "moment";
 import NextLink from "next/link";
 import { useState } from "react";
 import { formatUserName } from "shared/strings/formatUserName";
+import {
+  VerificationLimitKey,
+  WindowUsage,
+} from "shared/VerificationCodeLimit";
 import { componentSpacing, sectionSpacing } from "theme/metrics";
 import trpc, { trpcNext } from "trpc";
-
-type WindowUsage = {
-  key: string;
-  count: number;
-  limit: number;
-  liftedUntil: string | null;
-};
 
 const scopeLabels = {
   sms: "短信",
@@ -44,8 +42,8 @@ function WindowCell({
   onToggle,
 }: {
   w: WindowUsage | null;
-  busyKey: string | null;
-  onToggle: (key: string, lifted: boolean) => void;
+  busyKey: VerificationLimitKey | null;
+  onToggle: (key: VerificationLimitKey, lifted: boolean) => void;
 }) {
   if (!w) return <Td color="gray.400">—</Td>;
   const blocked = !w.liftedUntil && w.count >= w.limit;
@@ -62,7 +60,7 @@ function WindowCell({
           size="xs"
           variant={blocked ? "solid" : "outline"}
           colorScheme={w.liftedUntil ? "blue" : blocked ? "red" : "gray"}
-          isLoading={busyKey === w.key}
+          isLoading={_.isEqual(busyKey, w.key)}
           onClick={() => onToggle(w.key, !w.liftedUntil)}
         >
           {w.liftedUntil
@@ -76,11 +74,11 @@ function WindowCell({
 
 export default widePage(() => {
   const { data, isFetching, refetch } = trpcNext.idTokens.getLimits.useQuery();
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<VerificationLimitKey | null>(null);
 
   if (!data) return <Loader />;
 
-  const toggle = async (key: string, lifted: boolean) => {
+  const toggle = async (key: VerificationLimitKey, lifted: boolean) => {
     setBusyKey(key);
     try {
       await trpc.idTokens.setLimitLift.mutate({ key, lifted });

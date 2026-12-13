@@ -1150,11 +1150,13 @@ describe("updateMyPhoneAndPreference", () => {
 });
 
 describe("idTokens limit admin endpoints", () => {
-  const testKey = "sms:hour";
+  const testKey = { scope: "sms", window: "hour" } as const;
 
   afterEach(async () => {
     sinon.restore();
-    await db.VerificationCodeLimitLift.destroy({ where: { key: testKey } });
+    await db.VerificationCodeLimitLift.destroy({
+      where: { scope: "sms", channel: "sms", subject: "", window: "hour" },
+    });
   });
 
   function makeCaller() {
@@ -1189,6 +1191,7 @@ describe("idTokens limit admin endpoints", () => {
     await caller.setLimitLift({ key: testKey, lifted: true });
     const lifted = await caller.getLimits();
     const smsRow = lifted.siteWide.find((s) => s.scope === "sms")!;
+    expect(smsRow.hour.key).to.deep.equal(testKey);
     expect(smsRow.hour.liftedUntil).to.be.a("string");
 
     await caller.setLimitLift({ key: testKey, lifted: false });

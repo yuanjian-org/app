@@ -32,8 +32,11 @@ import {
   getVerificationCodeLimitUsage,
   reserveVerificationCodeSend,
   setVerificationCodeLimitLift,
-  zVerificationLimitUsage,
 } from "../verificationCodeLimits";
+import {
+  zVerificationLimitKey,
+  zVerificationLimitUsage,
+} from "../../shared/VerificationCodeLimit";
 
 export async function sendImpl(
   idType: IdType,
@@ -404,7 +407,7 @@ const getLimits = procedure
 
 const setLimitLift = procedure
   .use(authUser(limitAdminRoles))
-  .input(z.object({ key: z.string(), lifted: z.boolean() }))
+  .input(z.object({ key: zVerificationLimitKey, lifted: z.boolean() }))
   .mutation(async ({ input }) => {
     await setVerificationCodeLimitLift(input);
   });

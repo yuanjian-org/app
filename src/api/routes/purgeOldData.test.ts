@@ -234,8 +234,20 @@ describe("purgeOldData", () => {
     const now = Date.now();
     await db.VerificationCodeLimitLift.bulkCreate(
       [
-        { key: "sms:hour", expiresAt: new Date(now - 1000) },
-        { key: "email:hour", expiresAt: new Date(now + 60000) },
+        {
+          scope: "sms",
+          channel: "sms",
+          subject: "",
+          window: "hour",
+          expiresAt: new Date(now - 1000),
+        },
+        {
+          scope: "email",
+          channel: "email",
+          subject: "",
+          window: "hour",
+          expiresAt: new Date(now + 60000),
+        },
       ],
       { transaction },
     );
@@ -243,9 +255,9 @@ describe("purgeOldData", () => {
     await purgeOldData(transaction);
 
     const remaining = await db.VerificationCodeLimitLift.findAll({
-      where: { key: ["sms:hour", "email:hour"] },
+      where: { scope: ["sms", "email"], subject: "", window: "hour" },
       transaction,
     });
-    expect(remaining.map((r) => r.key)).to.deep.equal(["email:hour"]);
+    expect(remaining.map((r) => r.scope)).to.deep.equal(["email"]);
   });
 });

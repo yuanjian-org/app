@@ -19,6 +19,10 @@ import {
   verificationCodeLimits,
   verificationCodeTooFrequentMessage,
 } from "./verificationCodeLimits";
+import {
+  VerificationLimitKey,
+  zVerificationLimitKey,
+} from "../shared/VerificationCodeLimit";
 
 describe("verificationCodeLimits", function () {
   this.timeout(15000);
@@ -549,7 +553,12 @@ describe("verificationCodeLimits", function () {
     );
 
     await setVerificationCodeLimitLift({
-      key: `target:sms:${phone}:hour`,
+      key: {
+        scope: "target",
+        channel: "sms",
+        subject: phone,
+        window: "hour",
+      },
       lifted: true,
       nowMs: baseMs + 200,
       transaction,
@@ -562,9 +571,6 @@ describe("verificationCodeLimits", function () {
       transaction,
     });
 
-    // At 200ms + 1h, the 1h lift expires while the 6 sends are still < 1h old
-    // relative to baseMs + 300, or test right before 1h vs right at 1h+200ms
-    // with sends within 1h of that check:
     for (let i = 0; i < verificationCodeLimits.perTarget.hour; i++) {
       await db.VerificationCodeSend.create(
         {
@@ -593,6 +599,12 @@ describe("verificationCodeLimits", function () {
       16,
     )}:77`;
     const ipv6Bucket = `${ipv6Prefix}::/64`;
+    const ipLiftKey: VerificationLimitKey = {
+      scope: "ip",
+      channel: "email",
+      subject: ipv6Bucket,
+      window: "day",
+    };
     await db.VerificationCodeSend.bulkCreate(
       Array.from({ length: verificationCodeLimits.perIp.day }, (_, i) => ({
         channel: "email",
@@ -614,7 +626,7 @@ describe("verificationCodeLimits", function () {
       verificationCodeIpLimitMessage,
     );
     await setVerificationCodeLimitLift({
-      key: `ip:email:${ipv6Bucket}:day`,
+      key: ipLiftKey,
       lifted: true,
       nowMs: baseMs,
       transaction,
@@ -627,7 +639,7 @@ describe("verificationCodeLimits", function () {
       transaction,
     });
     await setVerificationCodeLimitLift({
-      key: `ip:email:${ipv6Bucket}:day`,
+      key: ipLiftKey,
       lifted: false,
       nowMs: baseMs + 2000,
       transaction,
@@ -665,7 +677,7 @@ describe("verificationCodeLimits", function () {
       siteWideLimitMessage("email"),
     );
     await setVerificationCodeLimitLift({
-      key: "email:month",
+      key: { scope: "email", window: "month" },
       lifted: true,
       nowMs: baseMs,
       transaction,
@@ -699,15 +711,21 @@ describe("verificationCodeLimits", function () {
       siteWideLimitMessage("email"),
     );
 
-    // 4. Rejects invalid lift keys.
-    await expectRejected(
-      setVerificationCodeLimitLift({
-        key: "internationalSms:month",
-        lifted: true,
-        transaction,
-      }),
-      "无效的配额项。",
-    );
+    // 4. Zod schema rejects unsupported scope/window combinations.
+    expect(
+      zVerificationLimitKey.safeParse({
+        scope: "internationalSms",
+        window: "month",
+      }).success,
+    ).to.equal(false);
+    expect(
+      zVerificationLimitKey.safeParse({
+        scope: "target",
+        channel: "sms",
+        subject: phone,
+        window: "month",
+      }).success,
+    ).to.equal(false);
   });
 
   it("reports usage, matched users, and active lifts", async () => {
@@ -739,7 +757,12 @@ describe("verificationCodeLimits", function () {
       transaction,
     });
     await setVerificationCodeLimitLift({
-      key: `target:sms:${zeroLiftPhone}:day`,
+      key: {
+        scope: "target",
+        channel: "sms",
+        subject: zeroLiftPhone,
+        window: "day",
+      },
       lifted: true,
       nowMs: baseMs,
       transaction,
