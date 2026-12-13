@@ -26,6 +26,12 @@ import { email } from "../../api/email";
 import { checkAndDeleteIdToken } from "../../api/checkAndDeleteIdToken";
 import _ from "lodash";
 import { isPasswordProhibited } from "shared/Role";
+import { normalizeIp } from "../ip";
+import {
+  acquireVerificationCodeSendLocks,
+  reserveVerificationCodeSend,
+} from "../verificationCodeLimits";
+
 export async function sendImpl(
   idType: IdType,
   id: string,
@@ -54,15 +60,27 @@ export async function sendImpl(
     }
   }
 
+  const normalizedIp = normalizeIp(ip);
+  await acquireVerificationCodeSendLocks({
+    idType,
+    id,
+    ip: normalizedIp,
+    transaction,
+  });
+
   const idField = idType === "phone" ? "phone" : "email";
+  const cooldownConditions: Record<string, string>[] = [{ [idField]: id }];
+  if (normalizedIp) {
+    cooldownConditions.push({ ip: normalizedIp });
+  }
   /**
-   * Rate limit by either client IP or the target phone/email.
-   * Note that once the user successfully consume a token, the rate limit will
-   * be reset.
+   * Rate limit by either client IP bucket or the target phone/email.
+   * Note that once the user successfully consumes a token, this short cooldown
+   * is reset, while hourly and daily quotas remain enforced below.
    */
   const last = await db.IdToken.findOne({
     where: {
-      [Op.or]: [{ ip }, { [idField]: id }],
+      [Op.or]: cooldownConditions,
     },
     attributes: ["updatedAt"],
     order: [["updatedAt", "DESC"]],
@@ -75,6 +93,13 @@ export async function sendImpl(
     throw generalBadRequestError("验证码发送过于频繁，请稍后再试。");
   }
 
+  await reserveVerificationCodeSend({
+    idType,
+    id,
+    ip: normalizedIp,
+    transaction,
+  });
+
   const token = await generateToken();
   const existingToken = await db.IdToken.findOne({
     where: { [idField]: id },
@@ -84,7 +109,7 @@ export async function sendImpl(
     await existingToken.destroy({ transaction });
   }
   await db.IdToken.create(
-    { ip, [idField]: id, token, failedAttempts: 0 },
+    { ip: normalizedIp ?? "", [idField]: id, token, failedAttempts: 0 },
     { transaction },
   );
 

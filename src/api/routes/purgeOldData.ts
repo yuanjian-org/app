@@ -34,4 +34,14 @@ export async function purgeOldData(transaction?: Transaction) {
     },
     transaction,
   });
+
+  // Verification code send limits look back up to 30 days.
+  await db.VerificationCodeSend.destroy({
+    where: {
+      createdAt: {
+        [Op.lt]: new Date(now - 32 * 86400000), // 32 days
+      },
+    },
+    transaction,
+  });
 }

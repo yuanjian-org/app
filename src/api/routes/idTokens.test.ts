@@ -15,6 +15,10 @@ import sinon from "sinon";
 import moment from "moment";
 import { TRPCError } from "@trpc/server";
 import * as isDevModule from "shared/isDev";
+import {
+  targetLimitMessage,
+  verificationCodeLimits,
+} from "../verificationCodeLimits";
 
 describe("sendImpl", () => {
   let transaction: Transaction;
@@ -236,6 +240,125 @@ describe("sendImpl", () => {
     void expect(tokenRecord).to.not.be.null;
     void expect(tokenRecord!.token).to.equal("123456");
     void expect(smsStub.calledOnce).to.be.true;
+  });
+
+  it("shares 30s cooldown across IPv6 /64 without wasting quota", async () => {
+    const phone1 = "+8613900139001";
+    const phone2 = "+8613900139002";
+    const ip1 = "2001:db8:77:88::1";
+    const ip2 = "2001:db8:77:88:dead:beef:0:2";
+    const ipBucket = "2001:db8:77:88::/64";
+
+    await sendImpl("phone", phone1, ip1, transaction);
+
+    let cooldownErr: Error | undefined;
+    try {
+      await sendImpl("phone", phone2, ip2, transaction);
+    } catch (err) {
+      cooldownErr = err as Error;
+    }
+    expect(cooldownErr?.message).to.include("验证码发送过于频繁");
+
+    const recorded = await db.VerificationCodeSend.count({
+      where: { ip: ipBucket },
+      transaction,
+    });
+    expect(recorded).to.equal(1);
+  });
+
+  it("limits user verifications without blocking system notify()", async () => {
+    const phone = "+8613912345678";
+    const mail = "quota-user@example.com";
+    const user = await db.User.create(
+      {
+        phone,
+        email: mail,
+        name: "Quota User",
+        roles: ["Mentee"],
+      },
+      { transaction },
+    );
+
+    // Outbound system notifications do not count toward verification limits.
+    const templates = {
+      email: "E_114706970517",
+      domesticSms: "JCGmM2",
+      internationalSms: "2VFsY",
+    };
+    notifyModule.clearNotificationDedupeCache();
+    await notifyModule.notify(
+      "基础",
+      [user.id],
+      templates,
+      { subject: "系统通知", content: "测试内容" },
+      transaction,
+    );
+
+    const hourlyMax = verificationCodeLimits.perTarget.hour;
+    for (let i = 0; i < hourlyMax; i++) {
+      await sendImpl("phone", phone, `198.18.10.${i + 1}`, transaction);
+      await sendImpl("email", mail, `198.18.20.${i + 1}`, transaction);
+      await sequelize.query(
+        `UPDATE "IdTokens" SET "updatedAt" = :past ` +
+          `WHERE phone = :phone OR email = :mail`,
+        {
+          replacements: {
+            past: moment().subtract(65, "seconds").toDate(),
+            phone,
+            mail,
+          },
+          transaction,
+        },
+      );
+    }
+
+    // Next user-initiated verification code for phone and email is blocked.
+    for (const [idType, id] of [
+      ["phone", phone],
+      ["email", mail],
+    ] as const) {
+      let err: Error | undefined;
+      try {
+        await sendImpl(idType, id, "198.18.30.99", transaction);
+      } catch (e) {
+        err = e as Error;
+      }
+      expect(err?.message).to.equal(targetLimitMessage(idType));
+    }
+
+    // Outbound system SMS and email still go through without restriction.
+    smsStub.resetHistory();
+    emailStub.resetHistory();
+    notifyModule.clearNotificationDedupeCache();
+    await notifyModule.notify(
+      "基础",
+      [user.id],
+      templates,
+      { subject: "匹配成功通知", content: "导师已确认" },
+      transaction,
+    );
+    expect(smsStub.calledOnce).to.equal(true);
+    expect(emailStub.calledOnce).to.equal(true);
+  });
+
+  it("rolls back quota reservation when SMS dispatch fails", async () => {
+    const phone = "+8613987654321";
+    smsStub.rejects(new Error("Submail failure"));
+
+    let dispatchErr: Error | undefined;
+    try {
+      await sequelize.transaction(async (tx) => {
+        await sendImpl("phone", phone, "198.18.99.1", tx);
+      });
+    } catch (err) {
+      dispatchErr = err as Error;
+    }
+    expect(dispatchErr?.message).to.equal("Submail failure");
+
+    const count = await db.VerificationCodeSend.count({
+      where: { target: phone },
+    });
+    expect(count).to.equal(0);
   });
 });
 
