@@ -34,13 +34,13 @@ import {
 function anonymizeUserName(content: string, userName: string | null): string {
   if (!userName) return content;
 
-  // Replace full name
-  let result = content.replace(new RegExp(userName, "g"), "学生");
+  // Replace full name using literal matching to avoid regex errors/wildcards.
+  let result = content.replaceAll(userName, "学生");
 
   // Also replace last two characters of the name if length > 2
   if (userName.length > 2) {
     const lastTwoChars = userName.slice(-2);
-    result = result.replace(new RegExp(lastTwoChars, "g"), "学生");
+    result = result.replaceAll(lastTwoChars, "学生");
   }
 
   return result;
