@@ -73,13 +73,18 @@ describe("verificationCodeLimits", function () {
     expect((caught as TRPCError).message).to.equal(expectedMessage);
   }
 
-  it("enforces per-target sliding hourly and daily limits", async () => {
+  it("enforces per-target hourly, daily, and monthly limits", async () => {
     const baseMs = Date.now();
     const hourMs = 60 * 60 * 1000;
     const dayMs = 24 * hourMs;
     const rawEmail = `Target-${randomUUID()}@Example.com`;
     const normalizedEmail = normalizeTarget("email", rawEmail);
-    const { hour: hourMax, day: dayMax } = verificationCodeLimits.perTarget;
+    const {
+      hour: hourMax,
+      day: dayMax,
+      month: monthMax,
+    } = verificationCodeLimits.perTarget;
+    expect(monthMax).to.equal(20);
 
     for (let i = 0; i < hourMax; i++) {
       await reserveVerificationCodeSend({
@@ -127,13 +132,35 @@ describe("verificationCodeLimits", function () {
       targetLimitMessage("email"),
     );
 
-    // Once the earliest sends slide past 24 hours, sending succeeds again.
+    // Seed up to monthMax (20) at +2 days, then verify monthly cap at +4 days.
+    await db.VerificationCodeSend.bulkCreate(
+      Array.from({ length: monthMax - dayMax }, (_, i) => ({
+        channel: "email",
+        international: false,
+        target: normalizedEmail,
+        ip: randomIp(),
+        createdAt: new Date(baseMs + 2 * dayMs + i),
+      })),
+      { transaction },
+    );
+    await expectRejected(
+      reserveVerificationCodeSend({
+        idType: "email",
+        id: rawEmail,
+        ip: randomIp(),
+        transaction,
+        nowMs: baseMs + 4 * dayMs,
+      }),
+      targetLimitMessage("email"),
+    );
+
+    // Once the earliest sends slide past 30 days, sending succeeds again.
     await reserveVerificationCodeSend({
       idType: "email",
       id: rawEmail,
       ip: randomIp(),
       transaction,
-      nowMs: baseMs + dayMs + 5000,
+      nowMs: baseMs + 30 * dayMs + 5000,
     });
 
     // Verify plain-text normalized email is stored in VerificationCodeSends.
@@ -147,11 +174,17 @@ describe("verificationCodeLimits", function () {
   it("enforces IPv6 /64 per-IP limits per channel", async () => {
     const baseMs = Date.now();
     const hourMs = 60 * 60 * 1000;
+    const dayMs = 24 * hourMs;
     const prefix = `2001:db8:${Math.floor(Math.random() * 0xffff).toString(
       16,
     )}:42`;
     const ipBucket = `${prefix}::/64`;
-    const { hour: hourMax, day: dayMax } = verificationCodeLimits.perIp;
+    const {
+      hour: hourMax,
+      day: dayMax,
+      month: monthMax,
+    } = verificationCodeLimits.perIp;
+    expect(monthMax).to.equal(100);
 
     await db.VerificationCodeSend.bulkCreate(
       Array.from({ length: hourMax - 1 }, (_, i) => ({
@@ -215,14 +248,41 @@ describe("verificationCodeLimits", function () {
       }),
       verificationCodeIpLimitMessage,
     );
+
+    // Seed up to monthMax (100) at +2 days and verify monthly per-IP cap.
+    await db.VerificationCodeSend.bulkCreate(
+      Array.from({ length: monthMax - dayMax }, (_, i) => ({
+        channel: "sms",
+        international: false,
+        target: randomChinaPhone(),
+        ip: ipBucket,
+        createdAt: new Date(baseMs + 2 * dayMs + i),
+      })),
+      { transaction },
+    );
+    await expectRejected(
+      reserveVerificationCodeSend({
+        idType: "phone",
+        id: randomChinaPhone(),
+        ip: `${prefix}::b`,
+        transaction,
+        nowMs: baseMs + 4 * dayMs,
+      }),
+      verificationCodeIpLimitMessage,
+    );
     expect(notifyStub.called).to.equal(false);
   });
 
   it("caps international SMS while allowing domestic and email", async () => {
     const baseMs = Date.now();
     const hourMs = 60 * 60 * 1000;
-    const { hour: hourMax, day: dayMax } =
-      verificationCodeLimits.internationalSms;
+    const dayMs = 24 * hourMs;
+    const {
+      hour: hourMax,
+      day: dayMax,
+      month: monthMax,
+    } = verificationCodeLimits.internationalSms;
+    expect(monthMax).to.equal(50);
 
     await db.VerificationCodeSend.bulkCreate(
       Array.from({ length: hourMax - 1 }, (_, i) => ({
@@ -261,6 +321,9 @@ describe("verificationCodeLimits", function () {
     ]);
     expect(notifyStub.firstCall.args[1]).to.equal(
       "国际短信验证码发送量已达上限",
+    );
+    expect(notifyStub.firstCall.args[2]).to.include(
+      "每小时 10 条，每天 30 条，每月 50 条",
     );
 
     // Repeated hits within the hour do not spam additional admin alerts.
@@ -314,6 +377,29 @@ describe("verificationCodeLimits", function () {
       siteWideLimitMessage("internationalSms"),
     );
     expect(notifyStub.callCount).to.equal(2);
+
+    // Monthly international ceiling (50/month) blocks after 24h window clears.
+    await db.VerificationCodeSend.bulkCreate(
+      Array.from({ length: monthMax - dayMax }, (_, i) => ({
+        channel: "sms",
+        international: true,
+        target: `+1202557${String(1000 + i)}`,
+        ip: randomIp(),
+        createdAt: new Date(baseMs + 2 * dayMs + i),
+      })),
+      { transaction },
+    );
+    await expectRejected(
+      reserveVerificationCodeSend({
+        idType: "phone",
+        id: "+12025550177",
+        ip: randomIp(),
+        transaction,
+        nowMs: baseMs + 4 * dayMs,
+      }),
+      siteWideLimitMessage("internationalSms"),
+    );
+    expect(notifyStub.callCount).to.equal(3);
   });
 
   it("enforces 100/hr, 200/day, 300/month SMS and email limits", async () => {
@@ -711,13 +797,13 @@ describe("verificationCodeLimits", function () {
       siteWideLimitMessage("email"),
     );
 
-    // 4. Zod schema rejects unsupported scope/window combinations.
+    // 4. Monthly window is valid across all scopes; malformed keys fail.
     expect(
       zVerificationLimitKey.safeParse({
         scope: "internationalSms",
         window: "month",
       }).success,
-    ).to.equal(false);
+    ).to.equal(true);
     expect(
       zVerificationLimitKey.safeParse({
         scope: "target",
@@ -725,11 +811,20 @@ describe("verificationCodeLimits", function () {
         subject: phone,
         window: "month",
       }).success,
+    ).to.equal(true);
+    expect(
+      zVerificationLimitKey.safeParse({
+        scope: "target",
+        channel: "sms",
+        subject: "",
+        window: "month",
+      }).success,
     ).to.equal(false);
   });
 
   it("reports usage, matched users, and active lifts", async () => {
     const baseMs = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
     const userPhone = randomChinaPhone();
     const zeroLiftPhone = randomChinaPhone();
     const ip = randomIp();
@@ -742,6 +837,16 @@ describe("verificationCodeLimits", function () {
       { transaction },
     );
 
+    await db.VerificationCodeSend.create(
+      {
+        channel: "sms",
+        international: false,
+        target: userPhone,
+        ip,
+        createdAt: new Date(baseMs - 3 * dayMs),
+      },
+      { transaction },
+    );
     await reserveVerificationCodeSend({
       idType: "phone",
       id: userPhone,
@@ -761,7 +866,7 @@ describe("verificationCodeLimits", function () {
         scope: "target",
         channel: "sms",
         subject: zeroLiftPhone,
-        window: "day",
+        window: "month",
       },
       lifted: true,
       nowMs: baseMs,
@@ -776,12 +881,19 @@ describe("verificationCodeLimits", function () {
     expect(smsSite.hour.count).to.be.at.least(1);
     expect(smsSite.hour.limit).to.equal(verificationCodeLimits.sms.hour);
 
+    const intlSite = usage.siteWide.find(
+      (s) => s.scope === "internationalSms",
+    )!;
+    expect(intlSite.month.limit).to.equal(50);
+
     const smsTarget = usage.targets.find(
       (t) => t.channel === "sms" && t.target === userPhone,
     );
     expect(smsTarget?.userId).to.equal(user.id);
     expect(smsTarget?.userName).to.equal("测试用户");
     expect(smsTarget?.hour.count).to.equal(1);
+    expect(smsTarget?.month.count).to.equal(2);
+    expect(smsTarget?.month.limit).to.equal(20);
 
     const emailTarget = usage.targets.find(
       (t) => t.channel === "email" && t.target === user.email!.toLowerCase(),
@@ -791,10 +903,12 @@ describe("verificationCodeLimits", function () {
     const liftedTarget = usage.targets.find(
       (t) => t.channel === "sms" && t.target === zeroLiftPhone,
     );
-    expect(liftedTarget?.day.count).to.equal(0);
-    expect(liftedTarget?.day.liftedUntil).to.be.a("string");
+    expect(liftedTarget?.month.count).to.equal(0);
+    expect(liftedTarget?.month.liftedUntil).to.be.a("string");
 
     const smsIp = usage.ips.find((r) => r.channel === "sms" && r.ip === ip);
     expect(smsIp?.hour.count).to.equal(1);
+    expect(smsIp?.month.count).to.equal(2);
+    expect(smsIp?.month.limit).to.equal(100);
   });
 });
