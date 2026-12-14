@@ -22,6 +22,11 @@ import {
   targetLimitMessage,
   verificationCodeLimits,
 } from "../verificationCodeLimits";
+import {
+  clearSliderCaptchaCachesForTest,
+  mintSliderCaptchaPassToken,
+  sliderCaptchaRequiredMessage,
+} from "../sliderCaptcha";
 
 describe("sendImpl", () => {
   let transaction: Transaction;
@@ -1203,5 +1208,104 @@ describe("idTokens limit admin endpoints", () => {
     const restored = await caller.getLimits();
     const restoredSms = restored.siteWide.find((s) => s.scope === "sms")!;
     expect(restoredSms.hour.liftedUntil).to.equal(null);
+  });
+});
+
+describe("idTokens.send slider CAPTCHA enforcement", () => {
+  let savedNextAuthSecret: string | undefined;
+  const createdEmails: string[] = [];
+
+  beforeEach(() => {
+    savedNextAuthSecret = process.env.NEXTAUTH_SECRET;
+    process.env.NEXTAUTH_SECRET =
+      process.env.NEXTAUTH_SECRET || "test-idtokens-captcha-secret";
+    clearSliderCaptchaCachesForTest();
+    sinon.stub(emailModule, "email").resolves();
+    sinon.stub(tokenModule, "generateToken").resolves(123456);
+  });
+
+  afterEach(async () => {
+    clearSliderCaptchaCachesForTest();
+    sinon.restore();
+    if (savedNextAuthSecret === undefined) {
+      delete process.env.NEXTAUTH_SECRET;
+    } else {
+      process.env.NEXTAUTH_SECRET = savedNextAuthSecret;
+    }
+    if (createdEmails.length > 0) {
+      await db.IdToken.destroy({
+        where: { email: { [Op.in]: createdEmails } },
+      });
+      await db.VerificationCodeSend.destroy({
+        where: { target: { [Op.in]: createdEmails } },
+      });
+      createdEmails.length = 0;
+    }
+  });
+
+  function makeCaller(remoteIp: string) {
+    return idTokensRouter.createCaller({
+      req: {
+        headers: {},
+        connection: { remoteAddress: remoteIp },
+      } as unknown as IncomingMessage,
+      res: {} as ServerResponse,
+    });
+  }
+
+  it("requires CAPTCHA when unauthenticated and skips if authed", async () => {
+    const sessionStub = sinon.stub(nextAuthNext, "getServerSession");
+    sessionStub.resolves(null);
+
+    const email1 = `captcha-unauth-${Date.now()}@example.com`;
+    createdEmails.push(email1);
+
+    const caller1 = makeCaller("198.51.100.41");
+    let missingErr: unknown;
+    try {
+      await caller1.send({ idType: "email", id: email1 });
+    } catch (err) {
+      missingErr = err;
+    }
+    expect(missingErr).to.be.instanceOf(TRPCError);
+    expect((missingErr as TRPCError).message).to.equal(
+      sliderCaptchaRequiredMessage,
+    );
+
+    const passToken = await mintSliderCaptchaPassToken();
+    await caller1.send({
+      idType: "email",
+      id: email1,
+      captchaToken: passToken,
+    });
+
+    // Replaying the consumed pass token must be rejected.
+    const email2 = `captcha-replay-${Date.now()}@example.com`;
+    createdEmails.push(email2);
+    const caller2 = makeCaller("198.51.100.42");
+    let replayErr: unknown;
+    try {
+      await caller2.send({
+        idType: "email",
+        id: email2,
+        captchaToken: passToken,
+      });
+    } catch (err) {
+      replayErr = err;
+    }
+    expect(replayErr).to.be.instanceOf(TRPCError);
+    expect((replayErr as TRPCError).message).to.equal(
+      sliderCaptchaRequiredMessage,
+    );
+
+    // Logged-in user binding email post-login does not require CAPTCHA.
+    sessionStub.resolves({
+      expires: new Date(Date.now() + 60000).toISOString(),
+      me: { id: "u1", roles: ["Mentee"] },
+    } as Session);
+    const email3 = `captcha-authed-${Date.now()}@example.com`;
+    createdEmails.push(email3);
+    const caller3 = makeCaller("198.51.100.43");
+    await caller3.send({ idType: "email", id: email3 });
   });
 });

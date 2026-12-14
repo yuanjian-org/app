@@ -9,12 +9,21 @@ import * as checkAndDeleteIdTokenModule from "../checkAndDeleteIdToken";
 import * as isDevModule from "shared/isDev";
 import * as whiteLabelModule from "shared/WhiteLabel";
 import { CredentialsConfig } from "next-auth/providers/credentials";
+import {
+  clearSliderCaptchaCachesForTest,
+  mintSliderCaptchaPassToken,
+} from "../sliderCaptcha";
+import { sliderCaptchaErrorCode } from "shared/SliderCaptcha";
 
 describe("Auth Providers", () => {
   let idPasswordProvider: CredentialsConfig<any>;
   let idTokenProvider: CredentialsConfig<any>;
+  let savedNextAuthSecret: string | undefined;
 
   before(() => {
+    savedNextAuthSecret = process.env.NEXTAUTH_SECRET;
+    process.env.NEXTAUTH_SECRET =
+      process.env.NEXTAUTH_SECRET || "test-providers-secret-123456";
     idPasswordProvider = providers.find(
       (p) => p.id === "id-password",
     ) as CredentialsConfig<any>;
@@ -23,7 +32,16 @@ describe("Auth Providers", () => {
     ) as CredentialsConfig<any>;
   });
 
+  after(() => {
+    if (savedNextAuthSecret === undefined) {
+      delete process.env.NEXTAUTH_SECRET;
+    } else {
+      process.env.NEXTAUTH_SECRET = savedNextAuthSecret;
+    }
+  });
+
   afterEach(() => {
+    clearSliderCaptchaCachesForTest();
     sinon.restore();
   });
 
@@ -65,6 +83,7 @@ describe("Auth Providers", () => {
               idType: "email",
               id: testEmail,
               password: "mysecretpassword",
+              captchaToken: await mintSliderCaptchaPassToken(),
             },
             {} as any,
           );
@@ -116,6 +135,7 @@ describe("Auth Providers", () => {
               idType: "email",
               id: testEmailWrong,
               password: "wrongpassword",
+              captchaToken: await mintSliderCaptchaPassToken(),
             },
             {} as any,
           );
@@ -142,6 +162,7 @@ describe("Auth Providers", () => {
           idType: "email",
           id: "non-existent@example.com",
           password: "password",
+          captchaToken: await mintSliderCaptchaPassToken(),
         },
         {} as any,
       );
@@ -179,6 +200,7 @@ describe("Auth Providers", () => {
             idType: "email",
             id: testEmail,
             password,
+            captchaToken: await mintSliderCaptchaPassToken(),
           },
           {} as never,
         );
@@ -209,6 +231,7 @@ describe("Auth Providers", () => {
             idType: "email",
             id: testEmail,
             password,
+            captchaToken: await mintSliderCaptchaPassToken(),
           },
           {} as never,
         );
@@ -240,6 +263,7 @@ describe("Auth Providers", () => {
             idType: "email",
             id: testEmail,
             password,
+            captchaToken: await mintSliderCaptchaPassToken(),
           },
           {} as never,
         );
@@ -270,6 +294,7 @@ describe("Auth Providers", () => {
               idType: "email",
               id: testEmail,
               password: "wrongpassword",
+              captchaToken: await mintSliderCaptchaPassToken(),
             },
             {} as never,
           );
@@ -282,6 +307,7 @@ describe("Auth Providers", () => {
             idType: "email",
             id: testEmail,
             password,
+            captchaToken: await mintSliderCaptchaPassToken(),
           },
           {} as never,
         );
@@ -336,6 +362,55 @@ describe("Auth Providers", () => {
       } finally {
         await db.User.destroy({ where: { id: user.id } });
       }
+    });
+
+    it("rejects missing or replayed slider CAPTCHA tokens", async () => {
+      const findOneSpy = sinon.stub(db.User, "findOne").resolves(null);
+
+      let missingErr: unknown;
+      try {
+        await idPasswordProvider.authorize!(
+          {
+            idType: "email",
+            id: "user@example.com",
+            password: "mysecretpassword",
+          },
+          {} as never,
+        );
+      } catch (err) {
+        missingErr = err;
+      }
+      expect((missingErr as Error)?.message).to.equal(sliderCaptchaErrorCode);
+      expect(findOneSpy.called).to.equal(false);
+
+      const token = await mintSliderCaptchaPassToken();
+      await idPasswordProvider.authorize!(
+        {
+          idType: "email",
+          id: "user@example.com",
+          password: "mysecretpassword",
+          captchaToken: token,
+        },
+        {} as never,
+      );
+      expect(findOneSpy.callCount).to.equal(1);
+
+      let replayErr: unknown;
+      try {
+        await idPasswordProvider.authorize!(
+          {
+            idType: "email",
+            id: "user@example.com",
+            password: "mysecretpassword",
+            captchaToken: token,
+          },
+          {} as never,
+        );
+      } catch (err) {
+        replayErr = err;
+      }
+      expect((replayErr as Error)?.message).to.equal(sliderCaptchaErrorCode);
+      expect(findOneSpy.callCount).to.equal(1);
     });
   });
 

@@ -16,6 +16,12 @@ describe("X site health check", () => {
     }
 
     cy.session("x-prober", () => {
+      const bypass: unknown = Cypress.env("PROBER_BYPASS_SECRET");
+      if (typeof bypass === "string" && bypass) {
+        cy.intercept("**/api/v1/**", (req) => {
+          req.headers["x-prober-bypass-secret"] = bypass;
+        });
+      }
       cy.visit("/auth/login");
       cy.origin(
         "https://yuantuapp.com",

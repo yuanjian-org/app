@@ -40,7 +40,9 @@ import { SmallGrayText } from "components/SmallGrayText";
 import invariant from "shared/invariant";
 import ContactCustomerService from "components/ContactCustomerService";
 import IdTokenInputs, { IdTokenInputsState } from "components/IdTokenInputs";
+import SliderCaptcha from "components/SliderCaptcha";
 import { IdType } from "shared/IdType";
+import { sliderCaptchaErrorCode } from "shared/SliderCaptcha";
 import PhoneInput from "components/PhoneInput";
 import trpc from "trpc";
 import DynamicLogo from "components/DynamicLogo";
@@ -277,6 +279,8 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
   const [resetState, setResetState] = useState<IdTokenInputsState>();
   const [password, setPassword] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
 
   const isValidInput =
     isValidPassword(password) &&
@@ -285,6 +289,12 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
       : idType === "email"
         ? isValidEmail(id)
         : isValidPhone(id));
+  const canSubmit = isValidInput && (reset || Boolean(captchaToken));
+
+  const resetCaptcha = () => {
+    setCaptchaToken(null);
+    setCaptchaResetKey((k) => k + 1);
+  };
 
   const submit = async () => {
     setIsLoading(true);
@@ -306,6 +316,7 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
     });
     setReset(false);
     setPassword("");
+    resetCaptcha();
     toast.success("密码重置成功，请使用新密码登录。");
   };
 
@@ -315,13 +326,17 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
         idType,
         id,
         password,
+        captchaToken: captchaToken ?? "",
         callbackUrl,
         // Display errors on the same page
         redirect: false,
       });
       if (!res || res.error) {
         console.log("Login failed. res:", res);
-        if (res?.error === "CredentialsSignin") {
+        resetCaptcha();
+        if (res?.error === sliderCaptchaErrorCode) {
+          toast.error("请先完成滑块验证。");
+        } else if (res?.error === "CredentialsSignin") {
           toast.error("登录失败，请检查邮箱和密码。");
         } else {
           toastSignInError(res?.error);
@@ -331,6 +346,7 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
         if (callbackUrl !== "/") window.location.href = callbackUrl;
       }
     } catch (err) {
+      resetCaptcha();
       toastSignInError(err);
     }
   };
@@ -338,7 +354,11 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
   return (
     <VStack spacing={sectionSpacing} my={sectionSpacing}>
       {reset ? (
-        <IdTokenInputs idType={idType} onStateChange={setResetState} />
+        <IdTokenInputs
+          idType={idType}
+          onStateChange={setResetState}
+          requireCaptcha
+        />
       ) : idType === "email" ? (
         <EmailInput value={id} onChange={setId} />
       ) : (
@@ -363,9 +383,17 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
         placeholder={reset ? "设置密码" : "密码"}
         password={password}
         setPassword={setPassword}
-        isValidInput={isValidInput}
+        isValidInput={canSubmit}
         submit={submit}
       />
+
+      {!reset && (
+        <SliderCaptcha
+          key={captchaResetKey}
+          onVerified={setCaptchaToken}
+          isDisabled={isLoading}
+        />
+      )}
 
       <HStack w="full" spacing={4}>
         <Link
@@ -373,6 +401,7 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
           onClick={() => {
             setReset(!reset);
             setPassword("");
+            resetCaptcha();
           }}
         >
           {reset ? "‹ 返回" : "注册或重置密码"}
@@ -380,7 +409,7 @@ function IdPasswordPanel({ idType }: { idType: IdType }) {
         <Button
           w="50%"
           variant="brand"
-          isDisabled={!isValidInput}
+          isDisabled={!canSubmit}
           isLoading={isLoading}
           onClick={submit}
         >
@@ -519,7 +548,11 @@ function IdTokenPanel({ idType }: { idType: IdType }) {
   return (
     <>
       <VStack spacing={sectionSpacing} my={sectionSpacing}>
-        <IdTokenInputs idType={idType} onStateChange={setState} />
+        <IdTokenInputs
+          idType={idType}
+          onStateChange={setState}
+          requireCaptcha
+        />
         <Button
           variant="brand"
           width="full"

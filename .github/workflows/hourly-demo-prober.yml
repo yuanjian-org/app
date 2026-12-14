@@ -32,6 +32,8 @@ jobs:
 
       - name: Run Cypress prober
         uses: cypress-io/github-action@v7
+        env:
+          CYPRESS_PROBER_BYPASS_SECRET: ${{ secrets.PROBER_BYPASS_SECRET }}
         with:
           browser: chrome
           spec: cypress/e2e/demo-prober.test.ts
