@@ -1,6 +1,11 @@
 import { expect } from "chai";
 import crypto from "crypto";
+import { IncomingMessage, ServerResponse } from "http";
+import { TRPCError } from "@trpc/server";
+import { Session } from "next-auth";
+import * as nextAuthNext from "next-auth/next";
 import { Transaction } from "sequelize";
+import sinon from "sinon";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
 import Role from "../../shared/Role";
@@ -8,7 +13,7 @@ import { Feedback } from "../../shared/InterviewFeedback";
 import { UserPreference } from "../../shared/UserPreference";
 import { UserProfile } from "../../shared/UserProfile";
 import { findGroups } from "./groups";
-import {
+import interviewsRouter, {
   createInterview,
   getInterviewIdForMentee,
   listInterviewerStatsImpl,
@@ -533,6 +538,277 @@ describe("interviews", () => {
 
       const ineligibleStats = stats.find((s) => s.user.id === ineligibleId);
       void expect(ineligibleStats).to.be.undefined;
+    });
+  });
+
+  describe("get", () => {
+    let sessionStub: sinon.SinonStub;
+
+    beforeEach(() => {
+      sinon.stub(sequelize, "transaction").callsFake(async (cb) => {
+        return await cb(transaction);
+      });
+      sessionStub = sinon.stub(nextAuthNext, "getServerSession");
+    });
+
+    afterEach(() => {
+      sinon.restore();
+    });
+
+    async function setSessionUser(userId: string) {
+      const user = await db.User.findByPk(userId, { transaction });
+      if (!user) throw new Error(`Test user ${userId} not found`);
+      const session: Session = {
+        expires: new Date(Date.now() + 60_000).toISOString(),
+        me: user,
+        impersonated: undefined,
+      };
+      sessionStub.resolves(session);
+    }
+
+    function callGet(interviewId: string) {
+      const caller = interviewsRouter.createCaller({
+        req: { headers: {} } as IncomingMessage,
+        res: {} as ServerResponse,
+      });
+      return caller.get({ interviewId });
+    }
+
+    async function expectTrpcError(
+      fn: () => Promise<unknown>,
+      code: TRPCError["code"],
+      messageSubstr?: string,
+    ) {
+      try {
+        await fn();
+        expect.fail(`Expected TRPCError with code ${code}`);
+      } catch (err: unknown) {
+        expect(err).to.be.instanceOf(TRPCError);
+        const trpcErr = err as TRPCError;
+        expect(trpcErr.code).to.equal(code);
+        if (messageSubstr) {
+          expect(trpcErr.message).to.include(messageSubstr);
+        }
+      }
+    }
+
+    async function createCalibratedInterview(active: boolean) {
+      const calibration = await db.Calibration.create(
+        {
+          type: "MenteeInterview",
+          name: `讨论-${crypto.randomUUID()}`,
+          active,
+        },
+        { transaction },
+      );
+      const intervieweeId = await createUser();
+      const interviewerId = await createUser();
+      const interviewId = await createInterview(
+        "MenteeInterview",
+        calibration.id,
+        intervieweeId,
+        [interviewerId],
+        transaction,
+      );
+      const peerIntervieweeId = await createUser();
+      const peerParticipantId = await createUser();
+      await createInterview(
+        "MenteeInterview",
+        calibration.id,
+        peerIntervieweeId,
+        [peerParticipantId],
+        transaction,
+      );
+      return { interviewId, peerParticipantId };
+    }
+
+    it("rejects unauthenticated requests", async () => {
+      sessionStub.resolves(null);
+      await expectTrpcError(() => callGet(crypto.randomUUID()), "UNAUTHORIZED");
+    });
+
+    it("throws not found error for missing interview", async () => {
+      const adminId = await createUser({ roles: ["MentorshipAdmin"] });
+      await setSessionUser(adminId);
+
+      await expectTrpcError(
+        () => callGet(crypto.randomUUID()),
+        "NOT_FOUND",
+        "面试",
+      );
+    });
+
+    it("allows MentorshipAdmin and returns group and etag", async () => {
+      const calibration = await db.Calibration.create(
+        { type: "MenteeInterview", name: "详情测试讨论", active: true },
+        { transaction },
+      );
+      const intervieweeId = await createUser();
+      const interviewerId = await createUser();
+      const interviewId = await createInterview(
+        "MenteeInterview",
+        calibration.id,
+        intervieweeId,
+        [interviewerId],
+        transaction,
+      );
+
+      const adminId = await createUser({ roles: ["MentorshipAdmin"] });
+      await setSessionUser(adminId);
+
+      const initial = await callGet(interviewId);
+      expect(initial.etag).to.equal(0);
+      expect(initial.interviewWithGroup.id).to.equal(interviewId);
+      expect(initial.interviewWithGroup.calibration?.id).to.equal(
+        calibration.id,
+      );
+      expect(initial.interviewWithGroup.interviewee.id).to.equal(intervieweeId);
+      expect(initial.interviewWithGroup.feedbacks).to.have.lengthOf(1);
+      expect(
+        initial.interviewWithGroup.group.users.map((u) => u.id),
+      ).to.have.members([intervieweeId, interviewerId]);
+
+      const decision: Feedback = {
+        dimensions: [{ name: "总评", score: 4, comment: "推荐" }],
+      };
+      const decisionUpdatedAt = new Date(1_700_000_000_000);
+      await db.Interview.update(
+        { decision, decisionUpdatedAt },
+        { where: { id: interviewId }, transaction },
+      );
+
+      const updated = await callGet(interviewId);
+      expect(updated.etag).to.equal(decisionUpdatedAt.getTime());
+      expect(updated.interviewWithGroup.decision).to.deep.equal(decision);
+    });
+
+    it("allows assigned interviewer", async () => {
+      const intervieweeId = await createUser();
+      const interviewerId = await createUser();
+      const interviewId = await createInterview(
+        "MenteeInterview",
+        null,
+        intervieweeId,
+        [interviewerId],
+        transaction,
+      );
+
+      await setSessionUser(interviewerId);
+      const res = await callGet(interviewId);
+      expect(res.interviewWithGroup.id).to.equal(interviewId);
+    });
+
+    it("allows active calibration peer, denies other", async () => {
+      const { interviewId, peerParticipantId } =
+        await createCalibratedInterview(true);
+      const { peerParticipantId: otherParticipantId } =
+        await createCalibratedInterview(true);
+
+      await setSessionUser(peerParticipantId);
+      const res = await callGet(interviewId);
+      expect(res.interviewWithGroup.id).to.equal(interviewId);
+
+      await setSessionUser(otherParticipantId);
+      await expectTrpcError(
+        () => callGet(interviewId),
+        "FORBIDDEN",
+        "没有权限访问",
+      );
+    });
+
+    it("denies participant when calibration is inactive", async () => {
+      const { interviewId, peerParticipantId } =
+        await createCalibratedInterview(false);
+
+      await setSessionUser(peerParticipantId);
+      await expectTrpcError(
+        () => callGet(interviewId),
+        "FORBIDDEN",
+        "没有权限访问",
+      );
+    });
+
+    it("allows active mentors, denies ended mentor", async () => {
+      const intervieweeId = await createUser();
+      const interviewerId = await createUser();
+      const interviewId = await createInterview(
+        "MenteeInterview",
+        null,
+        intervieweeId,
+        [interviewerId],
+        transaction,
+      );
+
+      const relationalMentorId = await createUser({ roles: ["Mentor"] });
+      const ongoingTxMentorId = await createUser({ roles: ["Mentor"] });
+      const endedTxMentorId = await createUser({ roles: ["Mentor"] });
+      const dayMs = 24 * 60 * 60 * 1000;
+
+      await db.Mentorship.create(
+        {
+          mentorId: relationalMentorId,
+          menteeId: intervieweeId,
+          transactional: false,
+          endsAt: null,
+        },
+        { transaction },
+      );
+      await db.Mentorship.create(
+        {
+          mentorId: ongoingTxMentorId,
+          menteeId: intervieweeId,
+          transactional: true,
+          endsAt: new Date(Date.now() + dayMs),
+        },
+        { transaction },
+      );
+      await db.Mentorship.create(
+        {
+          mentorId: endedTxMentorId,
+          menteeId: intervieweeId,
+          transactional: true,
+          endsAt: new Date(Date.now() - dayMs),
+        },
+        { transaction },
+      );
+
+      await setSessionUser(relationalMentorId);
+      const relationalRes = await callGet(interviewId);
+      expect(relationalRes.interviewWithGroup.id).to.equal(interviewId);
+
+      await setSessionUser(ongoingTxMentorId);
+      const ongoingRes = await callGet(interviewId);
+      expect(ongoingRes.interviewWithGroup.id).to.equal(interviewId);
+
+      await setSessionUser(endedTxMentorId);
+      await expectTrpcError(
+        () => callGet(interviewId),
+        "FORBIDDEN",
+        "没有权限访问",
+      );
+    });
+
+    it("denies operator, interviewee, and unrelated user", async () => {
+      const intervieweeId = await createUser();
+      const interviewerId = await createUser();
+      const interviewId = await createInterview(
+        "MenteeInterview",
+        null,
+        intervieweeId,
+        [interviewerId],
+        transaction,
+      );
+      const operatorId = await createUser({ roles: ["MentorshipOperator"] });
+      const strangerId = await createUser();
+
+      for (const userId of [operatorId, intervieweeId, strangerId]) {
+        await setSessionUser(userId);
+        await expectTrpcError(
+          () => callGet(interviewId),
+          "FORBIDDEN",
+          "没有权限访问",
+        );
+      }
     });
   });
 });
