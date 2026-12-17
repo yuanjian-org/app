@@ -73,6 +73,7 @@ interface MainMenuItem {
   name: string;
   icon: React.ComponentType;
   iconColor?: string;
+  inactiveColor?: string;
   path: string;
   regex?: RegExp;
   permission?: Role | Role[] | ((u: User) => boolean);
@@ -183,6 +184,7 @@ const mainMenuItems: (MainMenuItem | null)[] = [
     name: "树洞",
     path: "/shudong",
     icon: FaTree,
+    inactiveColor: "green.600",
     regex: /^\/shudong/,
     feature: "shudong",
     permission: (me: User) => canAccessShudong(me),
@@ -633,7 +635,11 @@ function SidebarRow({
     <Link
       as={NextLink}
       href={item.path}
-      color={active ? activeNavLinkColor : inactiveNavLinkColor}
+      color={
+        active
+          ? activeNavLinkColor
+          : (item.inactiveColor ?? inactiveNavLinkColor)
+      }
       fontWeight={active ? "bold" : "medium"}
       onClick={onClose}
     >
