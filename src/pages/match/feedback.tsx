@@ -25,18 +25,16 @@ import {
   MentorMatchFeedback,
   MentorMatchFeedbackChoice,
   mentorMatchFeedbackChoices,
-  zMenteeMatchFeedback,
-  zMentorMatchFeedback,
 } from "shared/MatchFeedback";
 import { compareDate } from "shared/strings/compareDate";
 import { prettifyDate } from "shared/strings/prettifyDate";
 import { sectionSpacing } from "theme/metrics";
 import trpc, { trpcNext } from "trpc";
 import invariant from "shared/invariant";
-import { z } from "zod";
 import { MenteeLink, UserLink } from "components/UserChip";
 import { SmallGrayText } from "components/SmallGrayText";
 import { ReactNode, useEffect, useState } from "react";
+import { MinUser } from "shared/User";
 import Autosaver from "components/Autosaver";
 import moment from "moment";
 import { actionRequiredTextColor } from "theme/colors";
@@ -127,10 +125,6 @@ export default function Page() {
 }
 Page.title = title;
 
-type FeedbackOnMentor = z.infer<
-  typeof zMenteeMatchFeedback.shape.mentors.element
->;
-
 function LargeTh({ children }: { children: ReactNode }) {
   return <Th fontSize="md">{children}</Th>;
 }
@@ -195,71 +189,83 @@ function FeedbackCard({
   );
 }
 
-function MenteeFeedback({
-  f,
-  update,
+type FeedbackRowItem = {
+  id: string;
+  user?: MinUser;
+  reason?: string;
+};
+
+type RatingOption = {
+  value: string;
+  label: ReactNode;
+};
+
+function updateFeedbackItems<T extends { id: string }>(
+  items: T[],
+  updatedItem: T,
+): T[] {
+  // Maintain the order of the original list so the UI stays stable.
+  return items.map((item) => (item.id === updatedItem.id ? updatedItem : item));
+}
+
+function FeedbackTable<Item extends FeedbackRowItem>({
+  items,
+  notice,
+  userHeader,
+  ratingHeader,
+  reasonHeader,
+  renderUserLink,
+  ratingOptions,
+  getRatingValue,
+  setRatingValue,
+  onUpdateItems,
 }: {
-  f: MenteeMatchFeedback;
-  update?: (f: MatchFeedback) => void;
+  items: Item[];
+  notice?: ReactNode;
+  userHeader: ReactNode;
+  ratingHeader: ReactNode;
+  reasonHeader: ReactNode;
+  renderUserLink: (user: MinUser) => ReactNode;
+  ratingOptions: readonly RatingOption[];
+  getRatingValue: (item: Item) => string;
+  setRatingValue: (item: Item, value: string) => Item;
+  onUpdateItems?: (items: Item[]) => void;
 }) {
-  const updateRow = (fom: FeedbackOnMentor) => {
-    invariant(update, "expect update()");
+  const updateRow = onUpdateItems
+    ? (updatedItem: Item) =>
+        onUpdateItems(updateFeedbackItems(items, updatedItem))
+    : undefined;
 
-    // Here we maintain the order of the original list so the UI stays stable.
-    const updated: FeedbackOnMentor[] = [];
-    for (const m of f.mentors) {
-      if (m.id == fom.id) updated.push(fom);
-      else updated.push(m);
-    }
-    update({ ...f, mentors: updated });
-  };
-
-  invariant(f.type == "Mentee", "expect Mentee feedback");
   return (
-    <FeedbackCard editable={!!update}>
-      {update && (
-        <>
-          <Text>
-            <b>
-              <T>务必跟随心里最真实的想法打分</T>
-            </b>
-            <T>，打分会直接影响匹配结果。</T>
-          </Text>
-          <Text>
-            <b>
-              <T>无须担心隐私</T>
-            </b>
-            ：导师无法看到你的反馈，所有反馈数据将由中立的专员统一分析，请放心填写。
-          </Text>
-        </>
-      )}
+    <FeedbackCard editable={!!onUpdateItems}>
+      {notice}
       <TableContainer w="full">
         <Table variant="unstyled">
           <Thead>
             <Tr>
-              <LargeTh>
-                <T>导师</T>
-              </LargeTh>
-              <LargeTh>
-                <T>打分</T>
-                <br />
-                <Text as="span" fontSize="xs">
-                  <T>1：不想匹配</T>
-                  <br />
-                  <T>5：很想匹配</T>
-                </Text>
-              </LargeTh>
-              <LargeTh>
-                <T>打分的原因</T>
-              </LargeTh>
+              <LargeTh>{userHeader}</LargeTh>
+              <LargeTh>{ratingHeader}</LargeTh>
+              <LargeTh>{reasonHeader}</LargeTh>
             </Tr>
           </Thead>
           <Tbody>
-            {f.mentors.map((f, idx) => (
-              <MenteeFeedbackRow
+            {items.map((item, idx) => (
+              <FeedbackRow
                 key={idx}
-                f={f}
-                {...(update ? { update: updateRow } : {})}
+                item={item}
+                renderUserLink={renderUserLink}
+                ratingOptions={ratingOptions}
+                ratingValue={getRatingValue(item)}
+                onRatingChange={
+                  updateRow
+                    ? (value) => updateRow(setRatingValue(item, value))
+                    : undefined
+                }
+                onReasonChange={
+                  updateRow
+                    ? (reason) => updateRow({ ...item, reason })
+                    : undefined
+                }
               />
             ))}
           </Tbody>
@@ -269,31 +275,33 @@ function MenteeFeedback({
   );
 }
 
-function MenteeFeedbackRow({
-  f,
-  update,
+function FeedbackRow<Item extends FeedbackRowItem>({
+  item,
+  renderUserLink,
+  ratingOptions,
+  ratingValue,
+  onRatingChange,
+  onReasonChange,
 }: {
-  f: FeedbackOnMentor;
-  update?: (f: FeedbackOnMentor) => void;
+  item: Item;
+  renderUserLink: (user: MinUser) => ReactNode;
+  ratingOptions: readonly RatingOption[];
+  ratingValue: string;
+  onRatingChange?: (value: string) => void;
+  onReasonChange?: (reason: string) => void;
 }) {
-  invariant(f.user, "expect user");
+  invariant(item.user, "expect user");
+  const isReadOnly = !onRatingChange && !onReasonChange;
   return (
     <Tr>
+      <Td>{renderUserLink(item.user)}</Td>
       <Td>
-        <UserLink user={f.user} />
-      </Td>
-      <Td>
-        <RadioGroup
-          value={f.score?.toString() ?? "0"}
-          onChange={(score) =>
-            update ? update({ ...f, score: parseInt(score) }) : undefined
-          }
-        >
+        <RadioGroup value={ratingValue} onChange={onRatingChange}>
           <Wrap>
-            {[1, 2, 3, 4, 5].map((score) => (
-              <WrapItem key={score}>
-                <Radio value={score.toString()} isReadOnly={!update}>
-                  {score}
+            {ratingOptions.map((option) => (
+              <WrapItem key={option.value}>
+                <Radio value={option.value} isReadOnly={isReadOnly}>
+                  {option.label}
                 </Radio>
               </WrapItem>
             ))}
@@ -302,12 +310,12 @@ function MenteeFeedbackRow({
       </Td>
       <Td>
         <Textarea
-          value={f.reason ?? ""}
-          isReadOnly={!update}
+          value={item.reason ?? ""}
+          isReadOnly={isReadOnly}
           // Ensure good look on mobile
           minW="300px"
           onChange={(e) =>
-            update ? update({ ...f, reason: e.target.value }) : undefined
+            onReasonChange ? onReasonChange(e.target.value) : undefined
           }
         />
       </Td>
@@ -315,9 +323,79 @@ function MenteeFeedbackRow({
   );
 }
 
-type FeedbackOnMentee = z.infer<
-  typeof zMentorMatchFeedback.shape.mentees.element
->;
+const menteeRatingOptions: RatingOption[] = [1, 2, 3, 4, 5].map((score) => ({
+  value: score.toString(),
+  label: score,
+}));
+
+function MenteeFeedback({
+  f,
+  update,
+}: {
+  f: MenteeMatchFeedback;
+  update?: (f: MatchFeedback) => void;
+}) {
+  invariant(f.type == "Mentee", "expect Mentee feedback");
+  return (
+    <FeedbackTable
+      items={f.mentors}
+      notice={
+        update && (
+          <>
+            <Text>
+              <b>
+                <T>务必跟随心里最真实的想法打分</T>
+              </b>
+              <T>，打分会直接影响匹配结果。</T>
+            </Text>
+            <Text>
+              <b>
+                <T>无须担心隐私</T>
+              </b>
+              ：导师无法看到你的反馈，所有反馈数据将由中立的专员统一分析，请放心填写。
+            </Text>
+          </>
+        )
+      }
+      userHeader={<T>导师</T>}
+      ratingHeader={
+        <>
+          <T>打分</T>
+          <br />
+          <Text as="span" fontSize="xs">
+            <T>1：不想匹配</T>
+            <br />
+            <T>5：很想匹配</T>
+          </Text>
+        </>
+      }
+      reasonHeader={<T>打分的原因</T>}
+      renderUserLink={(user) => <UserLink user={user} />}
+      ratingOptions={menteeRatingOptions}
+      getRatingValue={(item) => item.score?.toString() ?? "0"}
+      setRatingValue={(item, value) => ({
+        ...item,
+        score: parseInt(value, 10),
+      })}
+      onUpdateItems={
+        update ? (mentors) => update({ ...f, mentors }) : undefined
+      }
+    />
+  );
+}
+
+const mentorChoiceLabels: Record<MentorMatchFeedbackChoice, string> = {
+  Prefer: "特别喜欢",
+  Avoid: "希望避免",
+  Neutral: "都不是",
+};
+
+const mentorRatingOptions: RatingOption[] = mentorMatchFeedbackChoices.map(
+  (choice) => ({
+    value: choice,
+    label: mentorChoiceLabels[choice],
+  }),
+);
 
 function MentorFeedback({
   f,
@@ -326,103 +404,24 @@ function MentorFeedback({
   f: MentorMatchFeedback;
   update?: (f: MatchFeedback) => void;
 }) {
-  const updateRow = (fom: FeedbackOnMentee) => {
-    invariant(update, "expect update()");
-
-    // Here we maintain the order of the original list so the UI stays stable.
-    const updated: FeedbackOnMentee[] = [];
-    for (const m of f.mentees) {
-      if (m.id == fom.id) updated.push(fom);
-      else updated.push(m);
-    }
-    update({ ...f, mentees: updated });
-  };
-
   invariant(f.type == "Mentor", "expect Mentor feedback");
   return (
-    <FeedbackCard editable={!!update}>
-      <TableContainer w="full">
-        <Table variant="unstyled">
-          <Thead>
-            <Tr>
-              <LargeTh>
-                <T>学生</T>
-              </LargeTh>
-              <LargeTh>
-                <T>评价</T>
-              </LargeTh>
-              <LargeTh>
-                <T>如果是“特别喜欢”，原因是什么？</T>
-              </LargeTh>
-            </Tr>
-          </Thead>
-          <Tbody>
-            {f.mentees.map((f, idx) => (
-              <MentorFeedbackRow
-                key={idx}
-                f={f}
-                {...(update ? { update: updateRow } : {})}
-              />
-            ))}
-          </Tbody>
-        </Table>
-      </TableContainer>
-    </FeedbackCard>
-  );
-}
-
-function MentorFeedbackRow({
-  f,
-  update,
-}: {
-  f: FeedbackOnMentee;
-  update?: (f: FeedbackOnMentee) => void;
-}) {
-  invariant(f.user, "expect user");
-  return (
-    <Tr>
-      <Td>
-        <MenteeLink user={f.user} />
-      </Td>
-      <Td>
-        <RadioGroup
-          value={f.choice ?? ""}
-          onChange={(choice) =>
-            update
-              ? update({
-                  ...f,
-                  choice: choice as MentorMatchFeedbackChoice,
-                })
-              : undefined
-          }
-        >
-          <Wrap>
-            {mentorMatchFeedbackChoices.map((choice) => (
-              <WrapItem key={choice}>
-                <Radio value={choice} isReadOnly={!update}>
-                  {choice == "Prefer"
-                    ? "特别喜欢"
-                    : choice == "Avoid"
-                      ? "希望避免"
-                      : "都不是"}
-                </Radio>
-              </WrapItem>
-            ))}
-          </Wrap>
-        </RadioGroup>
-      </Td>
-      <Td>
-        <Textarea
-          value={f.reason ?? ""}
-          isReadOnly={!update}
-          // Ensure good look on mobile
-          minW="300px"
-          onChange={(e) =>
-            update ? update({ ...f, reason: e.target.value }) : undefined
-          }
-        />
-      </Td>
-    </Tr>
+    <FeedbackTable
+      items={f.mentees}
+      userHeader={<T>学生</T>}
+      ratingHeader={<T>评价</T>}
+      reasonHeader={<T>如果是“特别喜欢”，原因是什么？</T>}
+      renderUserLink={(user) => <MenteeLink user={user} />}
+      ratingOptions={mentorRatingOptions}
+      getRatingValue={(item) => item.choice ?? ""}
+      setRatingValue={(item, value) => ({
+        ...item,
+        choice: value as MentorMatchFeedbackChoice,
+      })}
+      onUpdateItems={
+        update ? (mentees) => update({ ...f, mentees }) : undefined
+      }
+    />
   );
 }
 export const getStaticProps = getI18nProps;
