@@ -507,5 +507,93 @@ describe("menteeData download functions", () => {
 
       expect(result.filename).to.match(/^mentee_transcripts_00-\d{3}\.zip$/);
     });
+
+    async function downloadTranscriptTextForName(
+      name: string,
+      markdown: string,
+    ): Promise<string> {
+      const suffix = `${Date.now()}-${Math.random()}`;
+      const mentee = await db.User.create(
+        {
+          email: `mentee-regex-${suffix}@test.com`,
+          name,
+          roles: ["Mentee"],
+          menteeApplication: null,
+          menteeStatus: "现届学子",
+        },
+        { transaction },
+      );
+      const mentor = await db.User.create(
+        {
+          email: `mentor-regex-${suffix}@test.com`,
+          name: "Regex Mentor",
+          roles: ["Mentor"],
+        },
+        { transaction },
+      );
+      const mentorship = await db.Mentorship.create(
+        {
+          mentorId: mentor.id,
+          menteeId: mentee.id,
+          transactional: false,
+        },
+        { transaction },
+      );
+      const group = await db.Group.create(
+        {
+          name: "Regex Group",
+          partnershipId: mentorship.id,
+        },
+        { transaction },
+      );
+      const transcriptId = `tr-regex-${suffix}`;
+      await db.Transcript.create(
+        {
+          id: transcriptId,
+          groupId: group.id,
+          startedAt: new Date("2024-05-01T10:00:00Z"),
+          endedAt: new Date("2024-05-01T11:00:00Z"),
+        },
+        { transaction },
+      );
+      await db.Summary.create(
+        {
+          transcriptId,
+          key: AI_MINUTES_SUMMARY_KEY,
+          markdown,
+          initialLength: markdown.length,
+          deletedLength: 0,
+        },
+        { transaction },
+      );
+
+      const result = await downloadMenteeTranscriptsImpl(
+        mentee.id,
+        transaction,
+      );
+      const zip = new AdmZip(Buffer.from(result.data, "base64"));
+      const fileName = `mentorship_${mentor.name}_${mentorship.id}.txt`;
+      return zip.getEntry(fileName)!.getData().toString("utf8");
+    }
+
+    it("should safely anonymize names with regex metacharacters", async () => {
+      const txtContent = await downloadTranscriptTextForName(
+        "A.B (C)",
+        "Notes for A.B (C) and AxB (D) stay accurate.",
+      );
+      expect(txtContent).to.include(
+        "Notes for 学生 and AxB (D) stay accurate.",
+      );
+      expect(txtContent).to.not.include("A.B (C)");
+    });
+
+    it("should not treat regex wildcards in names as patterns", async () => {
+      const txtContent = await downloadTranscriptTextForName(
+        "A.B",
+        "Notes for A.B and AxB stay accurate.",
+      );
+      expect(txtContent).to.include("Notes for 学生 and AxB stay accurate.");
+      expect(txtContent).to.not.include("A.B");
+    });
   });
 });
