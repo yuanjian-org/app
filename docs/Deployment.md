@@ -6,7 +6,8 @@ The easiest deployment method is using Github + Vercel. Steps in addition to
 setting up environmental variables:
 
 * Go to Settings > Functions, set Function Max Duration to 30s. This is to accommodate slow queries due to the small DB instance.
-* Use tools like Github Actions or Pipedream to set up *hourly* cron jobs. See .github/workflows/cron.yml for more details.
+* Use GitHub Actions triggered by cron-job.org to run scheduled cron jobs (see
+  Section 4 below).
 
 # Local Docker deployment
 
@@ -171,3 +172,16 @@ disabled by default. To enable it:
    ```bash
    sudo docker compose --project-directory ~/app up -d
    ```
+
+## 6. Configure Jinshuju multi-tenant webhook routing (Hookdeck)
+
+Shared Jinshuju (金数据) forms (profile/project media uploads, exams, and
+project applications) only support a single webhook URL per form. Yuantu routes
+submissions to the appropriate white-label deployment based on the tenant
+prefix in `entry.x_field_1` using [Hookdeck Event
+Gateway](https://hookdeck.com) (free Developer plan).
+
+See [JinshujuWebhooks.md](JinshujuWebhooks.md) for complete setup instructions,
+the automated provisioning script (`tools/setupHookdeckJinshuju.ts`), manual
+dashboard configuration steps, and verification commands.
+
