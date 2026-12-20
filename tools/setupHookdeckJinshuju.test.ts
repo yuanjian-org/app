@@ -90,8 +90,11 @@ describe("setupHookdeckJinshuju", () => {
       });
 
       const result = parseRoutesConfig(json);
-      expect(result.warnings.some((w) => w.includes("yuantu.xhef.org"))).to.be
-        .true;
+      expect(result.warnings[0]).to.equal(
+        'Tenant "xhef" points to xhef.yuantuapp.com, which returns HTTP ' +
+          "301 to yuantu.xhef.org (see nginx.host0.conf) and breaks POST " +
+          "webhooks. Use https://yuantu.xhef.org instead.",
+      );
     });
 
     it("rejects invalid JSON, non-object JSON, and empty config", () => {
