@@ -1,9 +1,11 @@
 import { expect } from "chai";
 import sinon from "sinon";
+import { Transaction } from "sequelize";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
 import * as checkAndDeleteIdTokenModule from "../../api/checkAndDeleteIdToken";
 import { validateImpl } from "./ustcStudents";
+import User from "../../shared/User";
 
 import { TRPCError } from "@trpc/server";
 
@@ -149,5 +151,57 @@ describe("ustcStudents.validate", () => {
     );
 
     await db.User.destroy({ where: { id: [existing.id, user.id] } });
+  });
+
+  describe("with stale session user", () => {
+    let transaction: Transaction;
+
+    beforeEach(async () => {
+      transaction = await sequelize.transaction();
+    });
+
+    afterEach(async () => {
+      await transaction.rollback();
+    });
+
+    it("preserves DB roles and menteeStatus when me is stale", async () => {
+      const dbUser = await db.User.create(
+        {
+          name: "Test User",
+          roles: ["Volunteer"],
+          menteeStatus: "活跃校友",
+        },
+        { transaction },
+      );
+
+      const staleMe: User = {
+        id: dbUser.id,
+        name: dbUser.name,
+        url: null,
+        roles: [],
+        email: null,
+        phone: null,
+        wechat: null,
+        menteeStatus: null,
+        pointOfContact: null,
+        pointOfContactNote: null,
+      };
+
+      sinon
+        .stub(checkAndDeleteIdTokenModule, "checkAndDeleteIdToken")
+        .resolves();
+
+      await validateImpl(
+        staleMe,
+        `stale-${Date.now()}@mail.ustc.edu.cn`,
+        "123456",
+        transaction,
+        "ustc",
+      );
+
+      const updatedUser = await db.User.findByPk(dbUser.id, { transaction });
+      expect(updatedUser?.roles).to.deep.equal(["Volunteer", "Mentee"]);
+      expect(updatedUser?.menteeStatus).to.equal("活跃校友");
+    });
   });
 });

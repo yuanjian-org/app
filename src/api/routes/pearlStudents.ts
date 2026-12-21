@@ -35,6 +35,8 @@ const validate = procedure
         transaction,
       );
     });
+
+    invalidateUserCache(me.id);
   });
 
 const pearlMaxFailedAttempts = 10;
@@ -142,17 +144,18 @@ export async function validateImpl(
   pearlValidationFailedAttempts.delete(userKey);
   pearlValidationFailedAttempts.delete(pearlKey);
 
-  // Update mentee status only if it is null.
-  const menteeStatus: MenteeStatus =
-    me.menteeStatus === null ? "现届学子" : me.menteeStatus;
-
   await student.update({ userId: me.id }, { transaction });
 
   const user = await db.User.findByPk(me.id, {
-    attributes: ["id", "menteeApplication"],
+    attributes: ["id", "roles", "menteeStatus", "menteeApplication"],
+    lock: true,
     transaction,
   });
   invariant(user, `User not found: ${me.id}`);
+
+  // Update mentee status only if it is null.
+  const menteeStatus: MenteeStatus =
+    user.menteeStatus === null ? "现届学子" : user.menteeStatus;
 
   const menteeApplication = {
     ...user.menteeApplication,
@@ -165,14 +168,12 @@ export async function validateImpl(
       name,
       pinyin: toPinyin(name),
       wechat,
-      roles: addRole(me.roles, "Mentee"),
+      roles: addRole(user.roles, "Mentee"),
       menteeStatus,
       menteeApplication,
     },
     { transaction },
   );
-
-  invalidateUserCache(me.id);
 }
 
 export default router({

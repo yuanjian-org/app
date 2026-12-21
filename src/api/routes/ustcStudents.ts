@@ -56,7 +56,7 @@ export async function validateImpl(
 
   await user.update(
     {
-      roles: addRole(me.roles, "Mentee"),
+      roles: addRole(user.roles, "Mentee"),
       menteeStatus,
     },
     { transaction },
