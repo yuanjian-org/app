@@ -78,7 +78,7 @@ export function ExamsRequired({
       <p>
         <T>我们邀请</T>
         {roleText}
-        <T>每年重新评测一次，感谢你的理解与支持。</T>
+        <T>每两年重新评测一次，感谢你的理解与支持。</T>
       </p>
 
       {interviewExamRequired && (

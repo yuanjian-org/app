@@ -2,11 +2,11 @@ import { DateColumn } from "./DateColumn";
 import moment from "moment";
 import { Features } from "./Features";
 
-export const defaultExamExpiryDays = 365;
+export const defaultExamExpiryDays = 730;
 
-// 300 days instead of 365 days because the start of the next interview
+// 665 days instead of 730 days because the start of the next interview
 // cycle varies from year to year.
-export const interviewExamExpiryDays = 300;
+export const interviewExamExpiryDays = 665;
 
 /**
  * @param lastPassed Assume the exam is expired if undefined
