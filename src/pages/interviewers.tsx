@@ -27,6 +27,7 @@ import { widePage } from "AppPage";
 import moment from "moment";
 import TruncatedTextWithTooltip from "components/TruncatedTextWithTooltip";
 import ExamPassDateText from "components/ExamPassDateText";
+import { interviewExamExpiryDays } from "shared/exams";
 import { optInInterviewerText } from "./preferences/[userId]";
 import { RoleTag } from "./mentors/manage";
 import getI18nProps from "components/getI18nProps";
@@ -219,7 +220,12 @@ function Row({
 
       {/* 面试标准评测 */}
       <Td>
-        {state && <ExamPassDateText lastPassed={state.menteeInterviewerExam} />}
+        {state && (
+          <ExamPassDateText
+            lastPassed={state.menteeInterviewerExam}
+            expiryDays={interviewExamExpiryDays}
+          />
+        )}
       </Td>
 
       {/* 微信 */}

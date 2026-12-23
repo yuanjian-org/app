@@ -14,6 +14,7 @@ import { Transaction } from "sequelize";
 import crypto from "crypto";
 import moment from "moment";
 import { TRPCError } from "@trpc/server";
+import { defaultExamExpiryDays } from "../../shared/exams";
 
 describe("Tasks Route Impl", () => {
   let transaction: Transaction;
@@ -138,8 +139,12 @@ describe("Tasks Route Impl", () => {
           name: "Mentor With Expiring Exams",
           roles: ["Mentor"],
           state: {
-            commsExam: moment().subtract(336, "days").toDate(),
-            handbookExam: moment().subtract(336, "days").toDate(),
+            commsExam: moment()
+              .subtract(defaultExamExpiryDays - 29, "days")
+              .toDate(),
+            handbookExam: moment()
+              .subtract(defaultExamExpiryDays - 29, "days")
+              .toDate(),
           },
         },
         { transaction },
@@ -151,8 +156,8 @@ describe("Tasks Route Impl", () => {
           name: "Mentor Without Expiring Exams",
           roles: ["Mentor"],
           state: {
-            commsExam: moment().toDate(),
-            handbookExam: moment().toDate(),
+            commsExam: moment().subtract(400, "days").toDate(),
+            handbookExam: moment().subtract(400, "days").toDate(),
           },
         },
         { transaction },
