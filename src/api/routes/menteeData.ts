@@ -4,7 +4,7 @@ import { z } from "zod";
 import db from "../database/db";
 import { notFoundError } from "../errors";
 import sequelize from "../database/sequelize";
-import { AI_MEETING_TRANSCRIPT_KEY, DISPLAYED_SUMMARY_KEY } from "./summaries";
+import { DISPLAYED_SUMMARY_KEY } from "./summaries";
 import archiver from "archiver";
 import { Op, Transaction } from "sequelize";
 import { getAnonymousId } from "../../shared/getAnonymousId";
@@ -296,7 +296,7 @@ async function fetchMentorshipTextFiles(
   const summaryKeys =
     contentType === "summaries"
       ? [DISPLAYED_SUMMARY_KEY]
-      : [AI_MEETING_TRANSCRIPT_KEY, DISPLAYED_SUMMARY_KEY];
+      : ["ai_meeting_transcripts", DISPLAYED_SUMMARY_KEY];
 
   const mentorships = await db.Mentorship.findAll({
     where: { menteeId: userId },
@@ -374,7 +374,7 @@ async function fetchMentorshipTextFiles(
     for (const transcript of mentorship.group.transcripts) {
       if (contentType === "transcripts") {
         const rawTranscript = transcript.summaries.find(
-          (s) => s.key === AI_MEETING_TRANSCRIPT_KEY && s.markdown,
+          (s) => s.key === "ai_meeting_transcripts" && s.markdown,
         );
         const fallbackSummary = transcript.summaries.find(
           (s) => s.key === DISPLAYED_SUMMARY_KEY && s.markdown,

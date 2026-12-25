@@ -10,14 +10,7 @@ import crypto from "crypto";
 import { Transaction } from "sequelize";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
-import {
-  listImpl,
-  updateImpl,
-  AI_DS_MINUTES_KEY,
-  AI_MEETING_TRANSCRIPT_KEY,
-  AI_MINUTES_SUMMARY_KEY,
-  DISPLAYED_SUMMARY_KEY,
-} from "./summaries";
+import { listImpl, updateImpl, DISPLAYED_SUMMARY_KEY } from "./summaries";
 
 import User from "../../shared/User";
 
@@ -457,21 +450,21 @@ describe("downloadSummaries functions", () => {
       [
         {
           transcriptId: tidMissing,
-          key: AI_MEETING_TRANSCRIPT_KEY,
+          key: "ai_meeting_transcripts",
           markdown: longTranscript,
           initialLength: longTranscript.length,
           deletedLength: 0,
         },
         {
           transcriptId: tidSilent,
-          key: AI_MEETING_TRANSCRIPT_KEY,
+          key: "ai_meeting_transcripts",
           markdown: "short",
           initialLength: 5,
           deletedLength: 0,
         },
         {
           transcriptId: tidComplete,
-          key: AI_MEETING_TRANSCRIPT_KEY,
+          key: "ai_meeting_transcripts",
           markdown: longTranscript,
           initialLength: longTranscript.length,
           deletedLength: 0,
@@ -530,21 +523,20 @@ describe("downloadSummaries functions", () => {
     const descs: summariesModule.SummaryDescriptor[] = [];
     await summariesModule.backfillMissingDisplayedSummaries(descs, transaction);
 
-    // Saves formatted DISPLAYED_SUMMARY_KEY and raw AI_DS_MINUTES_KEY.
+    // Saves formatted DISPLAYED_SUMMARY_KEY and raw "ai_ds_minutes".
     const displayed = saved.get(`${tidMissing}:${DISPLAYED_SUMMARY_KEY}`);
     expect(displayed).to.include("Cindy：34");
     expect(displayed).to.include("**托福成绩**");
     expect(displayed).to.include("- 听力进步明显。");
-    expect(saved.get(`${tidMissing}:${AI_DS_MINUTES_KEY}`)).to.equal(rawDs);
+    expect(saved.get(`${tidMissing}:ai_ds_minutes`)).to.equal(rawDs);
 
     void expect(getAddrsStub.calledWith(tidSilent, sinon.match.any)).to.be
       .false;
     void expect(getAddrsStub.calledWith(tidComplete, sinon.match.any)).to.be
       .false;
 
-    const aiQueued = descs
-      .filter((d) => d.key === AI_MINUTES_SUMMARY_KEY)
-      .map((d) => d.transcriptId);
-    expect(aiQueued).to.deep.equal([tidMissing]);
+    expect(descs.map((d) => [d.transcriptId, d.key])).to.deep.equal([
+      [tidMissing, "ai_minutes"],
+    ]);
   });
 });

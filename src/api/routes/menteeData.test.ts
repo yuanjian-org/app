@@ -8,7 +8,7 @@ import {
 } from "../../shared/applicationFields";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
-import { AI_MEETING_TRANSCRIPT_KEY, DISPLAYED_SUMMARY_KEY } from "./summaries";
+import { DISPLAYED_SUMMARY_KEY } from "./summaries";
 import {
   downloadMenteeDataImpl,
   downloadMenteeTranscriptsImpl,
@@ -394,7 +394,7 @@ describe("menteeData download functions", () => {
       await db.Summary.create(
         {
           transcriptId: transcript1Id,
-          key: AI_MEETING_TRANSCRIPT_KEY,
+          key: "ai_meeting_transcripts",
           markdown: "This is raw meeting transcript for 张小三 in meeting 1.",
           initialLength: 100,
           deletedLength: 0,

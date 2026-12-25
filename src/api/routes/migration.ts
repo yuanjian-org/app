@@ -4,17 +4,16 @@ import sequelize from "../database/sequelize";
 import meetingSequelize from "../database/meetingSequelize";
 import { procedure, router } from "../trpc";
 import { authIntegration } from "../auth";
-import { getKey2FileAddresses, getTmUserIds } from "../TencentMeeting";
+import {
+  getKey2FileAddresses,
+  getTmUserIds,
+  Key2FileAddresses,
+} from "../TencentMeeting";
 import formatMeetingMinutes, {
   isRawMeetingMinutes,
   SPEAKER_STATS_PREFIX,
 } from "./formatMeetingMinutes";
-import {
-  AI_DS_MINUTES_KEY,
-  AI_MINUTES_SUMMARY_KEY,
-  DISPLAYED_SUMMARY_KEY,
-  downloadUrl,
-} from "./summaries";
+import { DISPLAYED_SUMMARY_KEY, downloadUrl } from "./summaries";
 
 export default router({
   // TODO: Should we require an Admin auth token separate from integration
@@ -47,9 +46,21 @@ async function migrateData() {
   console.log("Migrating DB data...");
 
   await migrateShudongUpvotes();
+  await renameLegacySummaryKeys();
   await migrateDisplayedSummaries();
   await restoreOriginalAiMinutes();
 }
+
+const LEGACY_SUMMARY_KEY_RENAMES: ReadonlyArray<
+  readonly [string, keyof Key2FileAddresses]
+> = [
+  ["智能纪要", "ai_minutes"],
+  ["AI Transcript", "ai_meeting_transcripts"],
+  ["Meeting Summary", "meeting_summary"],
+  ["AI Topic Minutes", "ai_topic_minutes"],
+  ["AI Speaker Minutes", "ai_speaker_minutes"],
+  ["AI DS Minutes", "ai_ds_minutes"],
+];
 
 // Keep HTTP deploy migrations comfortably under nginx's 60s proxy timeout.
 const RESTORE_TIME_BUDGET_MS = 40_000;
@@ -72,22 +83,61 @@ async function hasTables(names: string[]): Promise<boolean> {
 }
 
 /**
+ * Renames legacy summary keys in `"Summaries"` to their original Tencent
+ * Meeting API field names (e.g. `"AI DS Minutes"` -> `"ai_ds_minutes"`).
+ */
+async function renameLegacySummaryKeys() {
+  if (!(await hasTables(["Summaries"]))) {
+    return;
+  }
+
+  await sequelize.transaction(async (transaction) => {
+    for (const [oldKey, newKey] of LEGACY_SUMMARY_KEY_RENAMES) {
+      await sequelize.query(
+        `
+          UPDATE "Summaries" s
+          SET "key" = :newKey
+          WHERE s."key" = :oldKey
+            AND NOT EXISTS (
+              SELECT 1 FROM "Summaries" existing
+              WHERE existing."transcriptId" = s."transcriptId"
+                AND existing."key" = :newKey
+            );
+        `,
+        { replacements: { oldKey, newKey }, transaction },
+      );
+      await sequelize.query(
+        `
+          DELETE FROM "Summaries" s
+          WHERE s."key" = :oldKey
+            AND EXISTS (
+              SELECT 1 FROM "Summaries" existing
+              WHERE existing."transcriptId" = s."transcriptId"
+                AND existing."key" = :newKey
+            );
+        `,
+        { replacements: { oldKey, newKey }, transaction },
+      );
+    }
+  });
+}
+
+/**
  * Populates `DISPLAYED_SUMMARY_KEY` while leaving all Tencent archival keys
- * (`AI_DS_MINUTES_KEY`, `AI_MINUTES_SUMMARY_KEY`, etc.) untouched:
- * 1. Copies `AI_MINUTES_SUMMARY_KEY` as-is for transcripts without
- *    `AI_DS_MINUTES_KEY`, or where a user previously edited/redacted
- *    `AI_MINUTES_SUMMARY_KEY` (`deletedLength > 0`).
- * 2. Formats non-empty `AI_DS_MINUTES_KEY` rows into `DISPLAYED_SUMMARY_KEY`
- *    (preserving any speaker stats prefix from sibling `AI_MINUTES_SUMMARY_KEY`
- *    rows).
+ * untouched:
+ * 1. Copies `"ai_minutes"` as-is for transcripts without `"ai_ds_minutes"`, or
+ *    where a user previously edited/redacted `"ai_minutes"`
+ *    (`deletedLength > 0`).
+ * 2. Formats non-empty `"ai_ds_minutes"` rows into `DISPLAYED_SUMMARY_KEY`
+ *    (preserving any speaker stats prefix from sibling `"ai_minutes"` rows).
  */
 async function migrateDisplayedSummaries() {
   if (!(await hasTables(["Summaries", "Transcripts"]))) {
     return;
   }
 
-  // 1. Copy `AI_MINUTES_SUMMARY_KEY` as-is when `AI_DS_MINUTES_KEY` is absent
-  //    or when the user previously edited `AI_MINUTES_SUMMARY_KEY`.
+  // 1. Copy `"ai_minutes"` as-is when `"ai_ds_minutes"` is absent or when the
+  //    user previously edited `"ai_minutes"`.
   await sequelize.query(
     `
       INSERT INTO "Summaries" (
@@ -98,30 +148,24 @@ async function migrateDisplayedSummaries() {
         s."transcriptId", :displayedKey, s."markdown", s."initialLength",
         s."deletedLength", s."createdAt", s."updatedAt"
       FROM "Summaries" s
-      WHERE s."key" = :aiKey
+      WHERE s."key" = 'ai_minutes'
         AND (
           s."deletedLength" > 0
           OR NOT EXISTS (
             SELECT 1 FROM "Summaries" ds
             WHERE ds."transcriptId" = s."transcriptId"
-              AND ds."key" = :dsKey
+              AND ds."key" = 'ai_ds_minutes'
           )
         )
       ON CONFLICT ("transcriptId", "key") DO NOTHING;
     `,
-    {
-      replacements: {
-        displayedKey: DISPLAYED_SUMMARY_KEY,
-        aiKey: AI_MINUTES_SUMMARY_KEY,
-        dsKey: AI_DS_MINUTES_KEY,
-      },
-    },
+    { replacements: { displayedKey: DISPLAYED_SUMMARY_KEY } },
   );
 
-  // 2. Format `AI_DS_MINUTES_KEY` rows into `DISPLAYED_SUMMARY_KEY`.
+  // 2. Format `"ai_ds_minutes"` rows into `DISPLAYED_SUMMARY_KEY`.
   const dsRows = await db.Summary.findAll({
     where: {
-      key: AI_DS_MINUTES_KEY,
+      key: "ai_ds_minutes",
       [Op.and]: sequelize.literal(
         `NOT EXISTS (` +
           `SELECT 1 FROM "Summaries" d ` +
@@ -140,7 +184,7 @@ async function migrateDisplayedSummaries() {
   const aiSiblings = await db.Summary.findAll({
     where: {
       transcriptId: { [Op.in]: dsRows.map((r) => r.transcriptId) },
-      key: AI_MINUTES_SUMMARY_KEY,
+      key: "ai_minutes",
     },
     attributes: ["transcriptId", "markdown"],
   });
@@ -183,11 +227,11 @@ async function migrateDisplayedSummaries() {
 
 /**
  * Restores original raw `ai_minutes` content from Tencent Meeting API for
- * `AI_MINUTES_SUMMARY_KEY` rows that still hold formatted markdown, newest
- * first, within a bounded time budget. When a transcript is also missing
- * `AI_DS_MINUTES_KEY` and Tencent has `ai_ds_minutes` available, archives the
- * raw `ai_ds_minutes` and upgrades unedited (`deletedLength = 0`)
- * `DISPLAYED_SUMMARY_KEY` rows to the formatted DS summary.
+ * `"ai_minutes"` rows that still hold formatted markdown, newest first, within
+ * a bounded time budget. When a transcript is also missing `"ai_ds_minutes"`
+ * and Tencent has `ai_ds_minutes` available, archives the raw `ai_ds_minutes`
+ * and upgrades unedited (`deletedLength = 0`) `DISPLAYED_SUMMARY_KEY` rows to
+ * the formatted DS summary.
  */
 export async function restoreOriginalAiMinutes() {
   if (!process.env.TM_SECRET_ID || !process.env.TM_SECRET_KEY) {
@@ -204,7 +248,7 @@ export async function restoreOriginalAiMinutes() {
 
   const rows = await db.Summary.findAll({
     where: {
-      key: AI_MINUTES_SUMMARY_KEY,
+      key: "ai_minutes",
       [Op.not]: {
         [Op.or]: [
           { markdown: { [Op.like]: "会议摘要%" } },
@@ -231,15 +275,15 @@ export async function restoreOriginalAiMinutes() {
   const existingDsRows = await db.Summary.findAll({
     where: {
       transcriptId: { [Op.in]: formattedRows.map((r) => r.transcriptId) },
-      key: AI_DS_MINUTES_KEY,
+      key: "ai_ds_minutes",
     },
     attributes: ["transcriptId"],
   });
   const existingDsIds = new Set(existingDsRows.map((r) => r.transcriptId));
 
   console.log(
-    `Restoring raw ${AI_MINUTES_SUMMARY_KEY} for up to ` +
-      `${formattedRows.length} transcript(s)...`,
+    `Restoring raw ai_minutes for up to ${formattedRows.length} ` +
+      "transcript(s)...",
   );
 
   const deadline = Date.now() + RESTORE_TIME_BUDGET_MS;
@@ -289,10 +333,10 @@ async function restoreSingleAiMinutes(
       }
       await db.Summary.update(
         { markdown: raw, initialLength: raw.length, deletedLength: 0 },
-        { where: { transcriptId, key: AI_MINUTES_SUMMARY_KEY } },
+        { where: { transcriptId, key: "ai_minutes" } },
       );
 
-      // Archive missing raw `AI_DS_MINUTES_KEY` using the same API response
+      // Archive missing raw `"ai_ds_minutes"` using the same API response
       // and upgrade unedited `DISPLAYED_SUMMARY_KEY` to formatted DS minutes.
       if (!hasDsMinutes) {
         const dsTxt = addrs.ai_ds_minutes?.find((a) => a.file_type === "txt");
@@ -300,7 +344,7 @@ async function restoreSingleAiMinutes(
           const rawDs = await downloadUrl(dsTxt.download_address);
           if (typeof rawDs === "string" && isRawMeetingMinutes(rawDs)) {
             await db.Summary.findOrCreate({
-              where: { transcriptId, key: AI_DS_MINUTES_KEY },
+              where: { transcriptId, key: "ai_ds_minutes" },
               defaults: {
                 markdown: rawDs,
                 initialLength: rawDs.length,
