@@ -40,9 +40,9 @@ import moment from "moment";
 import getBaseUrl from "../../shared/getBaseUrl";
 import { notify, notifyRoles } from "api/notify";
 
-export function whereMentorshipIsOngoing() {
+export function whereMentorshipIsOngoing(now: Date = new Date()) {
   return {
-    [Op.or]: [{ endsAt: null }, { endsAt: { [Op.gt]: new Date() } }],
+    [Op.or]: [{ endsAt: null }, { endsAt: { [Op.gt]: now } }],
   };
 }
 

@@ -219,7 +219,6 @@ const listPendingCandidates = procedure
 export function isCandidatePending(
   type: InterviewType,
   candidate: Pick<User, "menteeStatus" | "roles"> & {
-    menteeApplication: Record<string, unknown> | null;
     volunteerApplication: Record<string, unknown> | null;
   },
   interviewsCreatedAt: Date[],

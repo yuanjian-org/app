@@ -3,13 +3,13 @@ import { validateAndDecodeXField } from "../../jinshuju";
 import db from "../../database/db";
 import moment from "moment";
 import { notFoundError } from "../../errors";
-import { UserState } from "shared/UserState";
-import { AutoTaskId } from "shared/Task";
+import { ExamStateKey } from "shared/exams";
+import { examToAutoTaskId } from "shared/Task";
 import { Transaction } from "sequelize";
 
 export default async function submit(
   formEntry: Record<string, any>,
-  exam: keyof UserState,
+  exam: ExamStateKey,
   passingScore: number,
   transaction: Transaction,
 ) {
@@ -39,18 +39,11 @@ export default async function submit(
   );
 
   // Update task state
-  const examToAutoTaskId: Partial<Record<keyof UserState, AutoTaskId>> = {
-    commsExam: "study-comms",
-    handbookExam: "study-handbook",
-    menteeInterviewerExam: "study-interview",
-  };
   const autoTaskId = examToAutoTaskId[exam];
-  if (autoTaskId) {
-    await db.Task.update(
-      {
-        done: true,
-      },
-      { where: { assigneeId: userId, autoTaskId }, transaction },
-    );
-  }
+  await db.Task.update(
+    {
+      done: true,
+    },
+    { where: { assigneeId: userId, autoTaskId }, transaction },
+  );
 }

@@ -1,10 +1,14 @@
 import { z } from "zod";
 import { zMinUser } from "./User";
 import { DateColumn, zDateColumn } from "./DateColumn";
-import { getExamExpiryDate, isExamExpired } from "./exams";
+import {
+  ExamStateKey,
+  formatExamExpiryDate,
+  getExamExpiryDate,
+  isExamExpired,
+} from "./exams";
 import { UserState } from "./UserState";
 import invariant from "./invariant";
-import { Moment } from "moment-timezone";
 
 export const zAutoTaskId = z.enum([
   "study-comms",
@@ -12,6 +16,18 @@ export const zAutoTaskId = z.enum([
   "study-interview",
 ]);
 export type AutoTaskId = z.infer<typeof zAutoTaskId>;
+
+export const examToAutoTaskId: Record<ExamStateKey, AutoTaskId> = {
+  commsExam: "study-comms",
+  handbookExam: "study-handbook",
+  menteeInterviewerExam: "study-interview",
+};
+
+export const autoTaskIdToExam: Record<AutoTaskId, ExamStateKey> = {
+  "study-comms": "commsExam",
+  "study-handbook": "handbookExam",
+  "study-interview": "menteeInterviewerExam",
+};
 
 /**
  * There are two types of tasks:
@@ -46,7 +62,7 @@ export function getTaskMarkdown(
   t: Task,
   assigneeState: UserState | undefined,
   baseUrl: string,
-  now?: DateColumn | Moment,
+  now?: Date | DateColumn,
 ): string {
   if (t.autoTaskId === null) {
     invariant(t.markdown !== null, "both autoTaskId and markdown are null");
@@ -63,26 +79,25 @@ export function getTaskMarkdown(
           ? `[《社会导师手册》](${baseUrl}/study/handbook)自学与评测`
           : `[面试官自学与评测](${baseUrl}/study/interview)`;
     const resource =
-      t.autoTaskId === "study-interview" ? "面试信息" : "学生资料";
-    const examPassedAt =
       t.autoTaskId === "study-comms"
-        ? assigneeState?.commsExam
-        : t.autoTaskId === "study-handbook"
-          ? assigneeState?.handbookExam
-          : assigneeState?.menteeInterviewerExam;
+        ? "学生资料或面试信息"
+        : t.autoTaskId === "study-interview"
+          ? "面试信息"
+          : "学生资料";
+    const examPassedAt = assigneeState?.[autoTaskIdToExam[t.autoTaskId]];
+    const expiry = getExamExpiryDate(examPassedAt);
 
     if (t.done || !assigneeState) {
       return `请完成${base}。`;
-    } else if (!examPassedAt) {
-      // The user has never passed the exam.
+    } else if (!expiry) {
+      // The user has never passed the exam (or stored pass date is invalid).
       return `请完成${base}，之后即可访问相关的${resource}。`;
     } else {
       // The user has passed the exam, which is about to expire or has expired.
-      const expiry = getExamExpiryDate(examPassedAt);
       const expired = isExamExpired(examPassedAt, now);
       return (
         `${base}需每年完成一次。你的上次评测结果**${expired ? "已" : "将"}于` +
-        `${expiry.format("YYYY年M月D日")}过期**。` +
+        `北京时间${formatExamExpiryDate(expiry)}过期**。` +
         `为确保继续访问${resource}，请尽早完成评测。`
       );
     }

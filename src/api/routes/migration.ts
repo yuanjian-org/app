@@ -1,9 +1,7 @@
-import moment from "moment";
 import { Op } from "sequelize";
 import { Sequelize } from "sequelize-typescript";
 import { isExamAboutToExpire } from "../../shared/exams";
-import { AutoTaskId } from "../../shared/Task";
-import { UserState } from "../../shared/UserState";
+import { AutoTaskId, autoTaskIdToExam } from "../../shared/Task";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
 import meetingSequelize from "../database/meetingSequelize";
@@ -74,17 +72,6 @@ type SingleRestoreOutcome =
 
 let activeAiMinutesRestore: Promise<RestoreAiMinutesResult | null> | null =
   null;
-
-type ExamAutoTaskStateKey = keyof Pick<
-  UserState,
-  "commsExam" | "handbookExam" | "menteeInterviewerExam"
->;
-
-const AUTO_TASK_EXAM_FIELD: Record<AutoTaskId, ExamAutoTaskStateKey> = {
-  "study-comms": "commsExam",
-  "study-handbook": "handbookExam",
-  "study-interview": "menteeInterviewerExam",
-};
 
 export default router({
   // TODO: Should we require an Admin auth token separate from integration
@@ -547,7 +534,7 @@ export async function completePassedExamAutoTasks() {
     return;
   }
 
-  const autoTaskIds = Object.keys(AUTO_TASK_EXAM_FIELD) as AutoTaskId[];
+  const autoTaskIds = Object.keys(autoTaskIdToExam) as AutoTaskId[];
 
   await sequelize.transaction(async (transaction) => {
     const pendingTasks = await db.Task.findAll({
@@ -569,16 +556,12 @@ export async function completePassedExamAutoTasks() {
 
     const taskIdsToComplete: number[] = [];
     for (const task of pendingTasks) {
-      if (!task.autoTaskId || !(task.autoTaskId in AUTO_TASK_EXAM_FIELD)) {
+      if (!task.autoTaskId || !(task.autoTaskId in autoTaskIdToExam)) {
         continue;
       }
-      const examField = AUTO_TASK_EXAM_FIELD[task.autoTaskId as AutoTaskId];
+      const examField = autoTaskIdToExam[task.autoTaskId as AutoTaskId];
       const examPassedAt = task.assignee.state?.[examField];
-      if (
-        examPassedAt &&
-        moment(examPassedAt).isValid() &&
-        !isExamAboutToExpire(examPassedAt)
-      ) {
+      if (!isExamAboutToExpire(examPassedAt)) {
         taskIdsToComplete.push(task.id);
       }
     }

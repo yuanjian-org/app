@@ -12,8 +12,11 @@ import db from "../database/db";
 import sequelize from "../database/sequelize";
 import { Transaction } from "sequelize";
 import crypto from "crypto";
-import moment from "moment-timezone";
-import { examExpiryTimezone } from "../../shared/exams";
+import moment from "moment";
+import {
+  volunteerApplyingforMentorField,
+  volunteerApplyingforMentorFieldYes,
+} from "../../shared/applicationFields";
 import { TRPCError } from "@trpc/server";
 
 describe("Tasks Route Impl", () => {
@@ -132,8 +135,7 @@ describe("Tasks Route Impl", () => {
   });
 
   describe("createAutoTasks", () => {
-    const shanghai = (isoLocal: string) =>
-      moment.tz(isoLocal, examExpiryTimezone);
+    const shanghai = (isoLocal: string) => new Date(`${isoLocal}+08:00`);
 
     it("should do nothing when exams feature is disabled", async () => {
       const mentor = await db.User.create(
@@ -158,7 +160,7 @@ describe("Tasks Route Impl", () => {
 
       await createAutoTasks(transaction, {
         features: { exams: false, interviews: true },
-        now: shanghai("2026-09-15 12:00:00"),
+        now: shanghai("2026-09-15T12:00:00"),
       });
 
       const tasks = await db.Task.findAll({
@@ -170,11 +172,11 @@ describe("Tasks Route Impl", () => {
 
     it(
       "should create comms and handbook tasks for relational mentors, " +
-        "and only comms for transactional mentors",
+        "only comms for transactional mentors, and honor options.now",
       async () => {
-        const now = shanghai("2026-09-15 12:00:00");
-        const aboutToExpire = shanghai("2026-01-15 12:00:00").toISOString();
-        const validPass = shanghai("2026-06-01 12:00:00").toISOString();
+        const now = shanghai("2026-09-15T12:00:00");
+        const aboutToExpire = shanghai("2026-01-15T12:00:00").toISOString();
+        const validPass = shanghai("2026-06-01T12:00:00").toISOString();
 
         const relationalExpiring = await db.User.create(
           {
@@ -202,6 +204,29 @@ describe("Tasks Route Impl", () => {
           { transaction },
         );
 
+        const bothTypesMentor = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Both Mentorship Types Mentor",
+            roles: ["Mentor"],
+            state: {
+              commsExam: aboutToExpire,
+              handbookExam: aboutToExpire,
+            },
+          },
+          { transaction },
+        );
+
+        const endedMentor = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Ended Mentorship Mentor",
+            roles: ["Mentor"],
+            state: {},
+          },
+          { transaction },
+        );
+
         const mentorValid = await db.User.create(
           {
             email: `${crypto.randomUUID()}@example.com`,
@@ -218,6 +243,9 @@ describe("Tasks Route Impl", () => {
         const mentee1 = await createTestUser(["Mentee"]);
         const mentee2 = await createTestUser(["Mentee"]);
         const mentee3 = await createTestUser(["Mentee"]);
+        const mentee4 = await createTestUser(["Mentee"]);
+        const mentee5 = await createTestUser(["Mentee"]);
+        const mentee6 = await createTestUser(["Mentee"]);
 
         await db.Mentorship.create(
           {
@@ -229,12 +257,44 @@ describe("Tasks Route Impl", () => {
           { transaction },
         );
 
+        // Ongoing transactional mentorship with finite future endsAt > now
         await db.Mentorship.create(
           {
             mentorId: transactionalExpiring.id,
             menteeId: mentee2.id,
             transactional: true,
+            endsAt: shanghai("2026-09-20T12:00:00"),
+          },
+          { transaction },
+        );
+
+        // Mentor with both transactional and relational ongoing mentorships
+        await db.Mentorship.create(
+          {
+            mentorId: bothTypesMentor.id,
+            menteeId: mentee3.id,
+            transactional: true,
+            endsAt: shanghai("2026-09-20T12:00:00"),
+          },
+          { transaction },
+        );
+        await db.Mentorship.create(
+          {
+            mentorId: bothTypesMentor.id,
+            menteeId: mentee4.id,
+            transactional: false,
             endsAt: null,
+          },
+          { transaction },
+        );
+
+        // Ended mentorship (endsAt < now) should not create tasks
+        await db.Mentorship.create(
+          {
+            mentorId: endedMentor.id,
+            menteeId: mentee5.id,
+            transactional: false,
+            endsAt: shanghai("2026-09-10T12:00:00"),
           },
           { transaction },
         );
@@ -242,7 +302,7 @@ describe("Tasks Route Impl", () => {
         await db.Mentorship.create(
           {
             mentorId: mentorValid.id,
-            menteeId: mentee3.id,
+            menteeId: mentee6.id,
             transactional: false,
             endsAt: null,
           },
@@ -271,6 +331,21 @@ describe("Tasks Route Impl", () => {
           "study-comms",
         ]);
 
+        const bothTasks = await db.Task.findAll({
+          where: { assigneeId: bothTypesMentor.id },
+          transaction,
+        });
+        expect(bothTasks.map((t) => t.autoTaskId)).to.have.members([
+          "study-comms",
+          "study-handbook",
+        ]);
+
+        const endedTasks = await db.Task.findAll({
+          where: { assigneeId: endedMentor.id },
+          transaction,
+        });
+        expect(endedTasks.length).to.equal(0);
+
         const validTasks = await db.Task.findAll({
           where: { assigneeId: mentorValid.id },
           transaction,
@@ -281,11 +356,11 @@ describe("Tasks Route Impl", () => {
 
     it(
       "should create study-interview and study-comms tasks for interviewers " +
-        "with active interviews only",
+        "with active MenteeInterview and MentorInterview only",
       async () => {
-        const now = shanghai("2026-09-15 12:00:00");
-        const aboutToExpire = shanghai("2026-01-15 12:00:00").toISOString();
-        const validPass = shanghai("2026-06-01 12:00:00").toISOString();
+        const now = shanghai("2026-09-15T12:00:00");
+        const aboutToExpire = shanghai("2026-01-15T12:00:00").toISOString();
+        const validPass = shanghai("2026-06-01T12:00:00").toISOString();
 
         const activeExpiring = await db.User.create(
           {
@@ -300,11 +375,11 @@ describe("Tasks Route Impl", () => {
           { transaction },
         );
 
-        const activeNoPass = await db.User.create(
+        const dualRoleUser = await db.User.create(
           {
             email: `${crypto.randomUUID()}@example.com`,
-            name: "Active Interviewer No Pass",
-            roles: ["Interviewer"],
+            name: "Dual Role Mentor And Interviewer",
+            roles: ["Mentor", "Interviewer"],
             state: null,
           },
           { transaction },
@@ -326,9 +401,60 @@ describe("Tasks Route Impl", () => {
         const finishedInterviewer = await db.User.create(
           {
             email: `${crypto.randomUUID()}@example.com`,
-            name: "Finished Interviewer",
+            name: "Finished Mentee Interviewer",
             roles: ["Interviewer"],
             state: {},
+          },
+          { transaction },
+        );
+
+        const activeMentorInterviewer = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Active Mentor Interviewer",
+            roles: ["Interviewer"],
+            state: {},
+          },
+          { transaction },
+        );
+
+        const staleMentorInterviewer = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Stale Mentor Interviewer",
+            roles: ["Interviewer"],
+            state: {},
+          },
+          { transaction },
+        );
+
+        const acceptedMentorInterviewer = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Accepted Mentor Interviewer",
+            roles: ["Interviewer"],
+            state: {},
+          },
+          { transaction },
+        );
+
+        const nonMentorApplicantInterviewer = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Non-Mentor Applicant Interviewer",
+            roles: ["Interviewer"],
+            state: {},
+          },
+          { transaction },
+        );
+
+        const menteeForDual = await createTestUser(["Mentee"]);
+        await db.Mentorship.create(
+          {
+            mentorId: dualRoleUser.id,
+            menteeId: menteeForDual.id,
+            transactional: false,
+            endsAt: null,
           },
           { transaction },
         );
@@ -336,7 +462,7 @@ describe("Tasks Route Impl", () => {
         const pendingCandidate = await db.User.create(
           {
             email: `${crypto.randomUUID()}@example.com`,
-            name: "Pending Candidate",
+            name: "Pending Mentee Candidate",
             roles: [],
             menteeStatus: null,
           },
@@ -346,9 +472,60 @@ describe("Tasks Route Impl", () => {
         const finishedCandidate = await db.User.create(
           {
             email: `${crypto.randomUUID()}@example.com`,
-            name: "Finished Candidate",
+            name: "Finished Mentee Candidate",
             roles: ["Mentee"],
             menteeStatus: "现届学子",
+          },
+          { transaction },
+        );
+
+        const pendingMentorCandidate = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Pending Mentor Candidate",
+            roles: ["Volunteer"],
+            volunteerApplication: {
+              [volunteerApplyingforMentorField]:
+                volunteerApplyingforMentorFieldYes,
+            },
+          },
+          { transaction },
+        );
+
+        const staleMentorCandidate = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Stale Mentor Candidate",
+            roles: ["Volunteer"],
+            volunteerApplication: {
+              [volunteerApplyingforMentorField]:
+                volunteerApplyingforMentorFieldYes,
+            },
+          },
+          { transaction },
+        );
+
+        const acceptedMentorCandidate = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Accepted Mentor Candidate",
+            roles: ["Mentor"],
+            volunteerApplication: {
+              [volunteerApplyingforMentorField]:
+                volunteerApplyingforMentorFieldYes,
+            },
+          },
+          { transaction },
+        );
+
+        const nonMentorCandidate = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Non-Mentor Candidate",
+            roles: ["Volunteer"],
+            volunteerApplication: {
+              [volunteerApplyingforMentorField]: "否",
+            },
           },
           { transaction },
         );
@@ -367,6 +544,38 @@ describe("Tasks Route Impl", () => {
           },
           { transaction },
         );
+        const activeMentorInterview = await db.Interview.create(
+          {
+            type: "MentorInterview",
+            intervieweeId: pendingMentorCandidate.id,
+            createdAt: shanghai("2026-09-01T12:00:00"),
+          },
+          { transaction },
+        );
+        const staleMentorInterview = await db.Interview.create(
+          {
+            type: "MentorInterview",
+            intervieweeId: staleMentorCandidate.id,
+            createdAt: shanghai("2026-07-01T12:00:00"),
+          },
+          { transaction },
+        );
+        const acceptedMentorInterview = await db.Interview.create(
+          {
+            type: "MentorInterview",
+            intervieweeId: acceptedMentorCandidate.id,
+            createdAt: shanghai("2026-09-01T12:00:00"),
+          },
+          { transaction },
+        );
+        const nonMentorInterview = await db.Interview.create(
+          {
+            type: "MentorInterview",
+            intervieweeId: nonMentorCandidate.id,
+            createdAt: shanghai("2026-09-01T12:00:00"),
+          },
+          { transaction },
+        );
 
         await db.InterviewFeedback.bulkCreate(
           [
@@ -376,7 +585,7 @@ describe("Tasks Route Impl", () => {
             },
             {
               interviewId: activeInterview.id,
-              interviewerId: activeNoPass.id,
+              interviewerId: dualRoleUser.id,
             },
             {
               interviewId: activeInterview.id,
@@ -386,44 +595,74 @@ describe("Tasks Route Impl", () => {
               interviewId: finishedInterview.id,
               interviewerId: finishedInterviewer.id,
             },
+            {
+              interviewId: activeMentorInterview.id,
+              interviewerId: activeMentorInterviewer.id,
+            },
+            {
+              interviewId: staleMentorInterview.id,
+              interviewerId: staleMentorInterviewer.id,
+            },
+            {
+              interviewId: acceptedMentorInterview.id,
+              interviewerId: acceptedMentorInterviewer.id,
+            },
+            {
+              interviewId: nonMentorInterview.id,
+              interviewerId: nonMentorApplicantInterviewer.id,
+            },
           ],
           { transaction },
         );
 
+        // First verify interviews: false suppresses interview auto-tasks
+        await createAutoTasks(transaction, {
+          features: { exams: true, interviews: false },
+          now,
+        });
+        expect(
+          (
+            await db.Task.findAll({
+              where: { assigneeId: activeExpiring.id },
+              transaction,
+            })
+          ).length,
+        ).to.equal(0);
+
+        // Now run with interviews: true
         await createAutoTasks(transaction, {
           features: { exams: true, interviews: true },
           now,
         });
 
-        const expiringTasks = await db.Task.findAll({
-          where: { assigneeId: activeExpiring.id },
-          transaction,
-        });
-        expect(expiringTasks.map((t) => t.autoTaskId)).to.have.members([
+        const getIds = async (userId: string) =>
+          (
+            await db.Task.findAll({
+              where: { assigneeId: userId },
+              transaction,
+            })
+          ).map((t) => t.autoTaskId);
+
+        expect(await getIds(activeExpiring.id)).to.have.members([
           "study-comms",
           "study-interview",
         ]);
-
-        const noPassTasks = await db.Task.findAll({
-          where: { assigneeId: activeNoPass.id },
-          transaction,
-        });
-        expect(noPassTasks.map((t) => t.autoTaskId)).to.have.members([
+        expect(await getIds(dualRoleUser.id)).to.have.members([
+          "study-comms",
+          "study-handbook",
+          "study-interview",
+        ]);
+        expect(await getIds(activeMentorInterviewer.id)).to.have.members([
           "study-comms",
           "study-interview",
         ]);
-
-        const validTasks = await db.Task.findAll({
-          where: { assigneeId: activeValid.id },
-          transaction,
-        });
-        expect(validTasks.length).to.equal(0);
-
-        const finishedTasks = await db.Task.findAll({
-          where: { assigneeId: finishedInterviewer.id },
-          transaction,
-        });
-        expect(finishedTasks.length).to.equal(0);
+        expect(await getIds(activeValid.id)).to.have.length(0);
+        expect(await getIds(finishedInterviewer.id)).to.have.length(0);
+        expect(await getIds(staleMentorInterviewer.id)).to.have.length(0);
+        expect(await getIds(acceptedMentorInterviewer.id)).to.have.length(0);
+        expect(await getIds(nonMentorApplicantInterviewer.id)).to.have.length(
+          0,
+        );
       },
     );
   });

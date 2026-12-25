@@ -6,6 +6,7 @@ import { prettifyDate } from "shared/strings/prettifyDate";
 import { sectionSpacing } from "theme/metrics";
 import { getStandaloneFormUrl } from "pages/form";
 import { useState } from "react";
+import { ExamStateKey } from "shared/exams";
 import T from "components/T";
 
 export interface StudyExamPageProps {
@@ -16,7 +17,7 @@ export interface StudyExamPageProps {
     text: string;
   }>;
   examFormId: string;
-  examStateKey: "commsExam" | "handbookExam" | "menteeInterviewerExam";
+  examStateKey: ExamStateKey;
 }
 
 export default function StudyExamPage({
