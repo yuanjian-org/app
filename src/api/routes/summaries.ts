@@ -9,6 +9,7 @@ import {
   listRecords,
   getSpeakerStats,
   FileAddresses,
+  KEY2_FILE_ADDRESSES_KEYS,
   Key2FileAddresses,
   MeetingRecord,
   SpeakerStats,
@@ -19,8 +20,18 @@ import {
   groupInclude,
   summaryAttributes,
 } from "../database/models/attributesAndIncludes";
-import { computeDeletion, Summary, zSummary } from "../../shared/Summary";
-import { generalBadRequestError, notFoundError } from "../errors";
+import {
+  computeDeletion,
+  DISPLAYED_SUMMARY_KEY,
+  DUMMY_SUMMARY_KEY,
+  Summary,
+  zSummary,
+} from "../../shared/Summary";
+import {
+  generalBadRequestError,
+  noPermissionError,
+  notFoundError,
+} from "../errors";
 import { checkPermissionForGroupHistory } from "./groups";
 import axios from "axios";
 import formatMeetingMinutes, {
@@ -30,10 +41,11 @@ import { Op, Transaction } from "sequelize";
 import moment from "moment";
 import sequelize from "../database/sequelize";
 import User from "shared/User";
+import { isPermitted } from "../../shared/Role";
 import invariant from "shared/invariant";
 import pLimit from "p-limit";
 
-export const DISPLAYED_SUMMARY_KEY = "Displayed Summary";
+export { DISPLAYED_SUMMARY_KEY };
 
 export interface SummaryDescriptor {
   groupId: string;
@@ -101,12 +113,48 @@ export async function listImpl(
     : [
         {
           transcriptId,
-          key: "dummySummaryKey",
+          key: DUMMY_SUMMARY_KEY,
           markdown: dummyMarkdown,
           initialLength: dummyMarkdown.length,
           deletedLength: 0,
         },
       ];
+}
+
+const listArchived = procedure
+  .use(authUser("UserAdmin"))
+  .input(z.string())
+  .output(z.array(zSummary))
+  .query(async ({ ctx: { me }, input: transcriptId }) => {
+    return await listArchivedImpl(me, transcriptId);
+  });
+
+export async function listArchivedImpl(
+  me: User,
+  transcriptId: string,
+  transaction?: Transaction,
+): Promise<Summary[]> {
+  if (!isPermitted(me.roles, "UserAdmin")) {
+    throw noPermissionError("会议纪要", transcriptId);
+  }
+  await checkTranscriptPermission(me, transcriptId, transaction);
+
+  const rows = await db.Summary.findAll({
+    where: {
+      transcriptId,
+      key: { [Op.in]: [...KEY2_FILE_ADDRESSES_KEYS] },
+    },
+    attributes: summaryAttributes,
+    transaction,
+  });
+
+  const order = new Map<string, number>(
+    KEY2_FILE_ADDRESSES_KEYS.map((key, idx) => [key, idx]),
+  );
+  rows.sort(
+    (a, b) => (order.get(a.key) ?? Infinity) - (order.get(b.key) ?? Infinity),
+  );
+  return rows;
 }
 
 const update = procedure
@@ -182,6 +230,7 @@ const listDeleted = procedure
 
 export default router({
   list,
+  listArchived,
   update,
   listDeleted,
 });

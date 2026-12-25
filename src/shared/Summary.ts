@@ -1,6 +1,9 @@
 import { diffWords } from "diff";
 import { z } from "zod";
 
+export const DISPLAYED_SUMMARY_KEY = "Displayed Summary";
+export const DUMMY_SUMMARY_KEY = "dummySummaryKey";
+
 export const zSummary = z.object({
   transcriptId: z.string(),
   key: z.string(),
