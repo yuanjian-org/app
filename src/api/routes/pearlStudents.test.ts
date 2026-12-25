@@ -1,4 +1,5 @@
 import { expect } from "chai";
+import sinon from "sinon";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
 import { Transaction } from "sequelize";
@@ -6,6 +7,8 @@ import {
   clearPearlValidationFailedAttemptsForTest,
   validateImpl,
 } from "./pearlStudents";
+import * as nextAuthModule from "../../pages/api/auth/[...nextauth]";
+import User from "../../shared/User";
 import { menteeSourceField } from "../../shared/applicationFields";
 import { displayName } from "../../shared/Role";
 
@@ -39,6 +42,7 @@ describe("pearlStudents API routes", () => {
     });
 
     afterEach(async () => {
+      sinon.restore();
       clearPearlValidationFailedAttemptsForTest();
       if (transaction) await transaction.rollback();
     });
@@ -180,6 +184,44 @@ describe("pearlStudents API routes", () => {
       } catch (e: any) {
         expect(e.message).to.equal("验证尝试次数过多，请稍后再试。");
       }
+    });
+
+    it("preserves DB roles and menteeStatus when me is stale", async () => {
+      await testUser.update(
+        {
+          roles: ["Volunteer"],
+          menteeStatus: "活跃校友",
+        },
+        { transaction },
+      );
+
+      const staleMe: User = {
+        id: testUser.id,
+        name: testUser.name,
+        url: null,
+        roles: [],
+        email: testUser.email,
+        phone: null,
+        wechat: null,
+        menteeStatus: null,
+        pointOfContact: null,
+        pointOfContactNote: null,
+      };
+      const invalidateSpy = sinon.spy(nextAuthModule, "invalidateUserCache");
+
+      await validateImpl(
+        staleMe,
+        "Test Pearl",
+        "P123",
+        "1234",
+        "wechat123",
+        transaction,
+      );
+
+      const updated = await db.User.findByPk(testUser.id, { transaction });
+      expect(updated?.roles).to.deep.equal(["Volunteer", "Mentee"]);
+      expect(updated?.menteeStatus).to.equal("活跃校友");
+      expect(invalidateSpy.callCount).to.equal(0);
     });
   });
 });
