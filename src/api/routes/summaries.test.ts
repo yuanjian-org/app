@@ -1,4 +1,5 @@
 import * as tencentMeetingModule from "../TencentMeeting";
+import * as isProdModule from "../../shared/isProd";
 import * as summariesModule from "./summaries";
 import axios from "axios";
 import sinon from "sinon";
@@ -1327,5 +1328,51 @@ describe("downloadSummaries functions", () => {
     expect(message).to.include("https://example.com/json");
     expect(message).to.not.include("super-secret");
     expect(message).to.not.include("frag");
+  });
+
+  it("rejects passing a transaction in production", async () => {
+    sinon.stub(isProdModule, "isProd").returns(true);
+
+    let dlError: unknown = null;
+    try {
+      await summariesModule.downloadSummaries(transaction);
+    } catch (err) {
+      dlError = err;
+    }
+    expect((dlError as Error | null)?.message).to.include(
+      "transaction must not be provided in production",
+    );
+
+    let recordError: unknown = null;
+    try {
+      await summariesModule.processRecord(
+        {
+          meeting_id: "m-prod",
+          meeting_record_id: "mr-prod",
+          state: 3,
+          record_files: [],
+        },
+        "tm-user",
+        transaction,
+      );
+    } catch (err) {
+      recordError = err;
+    }
+    expect((recordError as Error | null)?.message).to.include(
+      "transaction must not be provided in production",
+    );
+
+    // Omitting transaction in production is allowed.
+    sinon.stub(tencentMeetingModule, "getTmUserIds").resolves([]);
+    await summariesModule.downloadSummaries();
+    await summariesModule.processRecord(
+      {
+        meeting_id: "m-prod-ok",
+        meeting_record_id: "mr-prod-ok",
+        state: 3,
+        record_files: [],
+      },
+      "tm-user",
+    );
   });
 });

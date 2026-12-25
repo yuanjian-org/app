@@ -38,6 +38,8 @@ import moment from "moment";
 import sequelize from "../database/sequelize";
 import User from "shared/User";
 import { isPermitted } from "../../shared/Role";
+import invariant from "../../shared/invariant";
+import { isProd } from "../../shared/isProd";
 import pLimit from "p-limit";
 
 export { DISPLAYED_SUMMARY_KEY };
@@ -299,10 +301,18 @@ export async function downloadUrl(url: string): Promise<string> {
   return data;
 }
 
+function assertNoTransactionInProd(transaction?: Transaction) {
+  invariant(
+    !isProd() || !transaction,
+    "transaction must not be provided in production during summary downloads.",
+  );
+}
+
 /**
  * Download missing summaries from Tencent Meeting and save them locally.
  */
 export async function downloadSummaries(transaction?: Transaction) {
+  assertNoTransactionInProd(transaction);
   console.log("downloadSummaries()...");
   // Sequelize transactions share a single DB connection; avoid concurrent
   // queries/savepoints when a caller supplies a shared transaction.
@@ -354,6 +364,7 @@ export async function processRecord(
   tmUserId: string,
   transaction?: Transaction,
 ) {
+  assertNoTransactionInProd(transaction);
   if (!record.record_files?.length) return;
 
   // Have start and end times cover all record files.
@@ -455,6 +466,7 @@ async function processRecordFile({
   tmUserId: string;
   transaction?: Transaction;
 }) {
+  assertNoTransactionInProd(transaction);
   const existingKeys = new Set(
     (
       await db.Summary.findAll({
