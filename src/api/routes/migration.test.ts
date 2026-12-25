@@ -5,7 +5,12 @@ import db from "../database/db";
 import sequelize from "../database/sequelize";
 import meetingSequelize from "../database/meetingSequelize";
 import { migrateDatabase } from "./migration";
-import { AI_MINUTES_SUMMARY_KEY, MEETING_SUMMARY_KEY } from "./summaries";
+import {
+  AI_DS_MINUTES_KEY,
+  AI_MEETING_TRANSCRIPT_KEY,
+  AI_MINUTES_SUMMARY_KEY,
+  MEETING_SUMMARY_KEY,
+} from "./summaries";
 
 describe("migration.ts", () => {
   let sequelizeSyncStub: sinon.SinonStub;
@@ -128,14 +133,21 @@ describe("migration.ts", () => {
         name: `Migration Summary Group ${crypto.randomUUID()}`,
         public: true,
       });
-      const emptyTranscriptId = `migration-empty-${crypto.randomUUID()}`;
+      const silentTranscriptId = `migration-silent-${crypto.randomUUID()}`;
+      const realCallTranscriptId = `migration-real-${crypto.randomUUID()}`;
       const dirtyTranscriptId = `migration-dirty-${crypto.randomUUID()}`;
       const cleanTranscriptId = `migration-clean-${crypto.randomUUID()}`;
       const now = new Date();
 
       await db.Transcript.bulkCreate([
         {
-          id: emptyTranscriptId,
+          id: silentTranscriptId,
+          groupId: group.id,
+          startedAt: now,
+          endedAt: now,
+        },
+        {
+          id: realCallTranscriptId,
           groupId: group.id,
           startedAt: now,
           endedAt: now,
@@ -156,6 +168,9 @@ describe("migration.ts", () => {
 
       const emptyMarkdown =
         "### 会议待办\n\n\n内容由 AI 生成，仅供参考\n\n\n### 会议摘要";
+      const emptyRawMinutes =
+        "会议摘要\n\n\n\n会议待办\n\n暂无会议待办\n\n内容由 AI 生成，仅供参考";
+      const realTranscriptText = "侯杰(00:00:18): ".repeat(20);
       const dirtyMarkdown =
         "发言时长（分钟)：小明：20\n" +
         "### 会议待办\n\n\n内容由 AI 生成，仅供参考\n\n\n" +
@@ -164,17 +179,38 @@ describe("migration.ts", () => {
 
       await db.Summary.bulkCreate([
         {
-          transcriptId: emptyTranscriptId,
+          transcriptId: silentTranscriptId,
           key: AI_MINUTES_SUMMARY_KEY,
           markdown: emptyMarkdown,
           initialLength: emptyMarkdown.length,
           deletedLength: 0,
         },
         {
-          transcriptId: emptyTranscriptId,
+          transcriptId: silentTranscriptId,
           key: MEETING_SUMMARY_KEY,
-          markdown: "sibling summary",
-          initialLength: 15,
+          markdown: "noise",
+          initialLength: 5,
+          deletedLength: 0,
+        },
+        {
+          transcriptId: realCallTranscriptId,
+          key: AI_MINUTES_SUMMARY_KEY,
+          markdown: emptyMarkdown,
+          initialLength: emptyMarkdown.length,
+          deletedLength: 0,
+        },
+        {
+          transcriptId: realCallTranscriptId,
+          key: AI_DS_MINUTES_KEY,
+          markdown: emptyRawMinutes,
+          initialLength: emptyRawMinutes.length,
+          deletedLength: 0,
+        },
+        {
+          transcriptId: realCallTranscriptId,
+          key: AI_MEETING_TRANSCRIPT_KEY,
+          markdown: realTranscriptText,
+          initialLength: realTranscriptText.length,
           deletedLength: 0,
         },
         {
@@ -196,15 +232,29 @@ describe("migration.ts", () => {
       try {
         await migrateDatabase();
 
+        // Silent call with no substantial sibling transcript is fully deleted.
         const deletedTranscript =
-          await db.Transcript.findByPk(emptyTranscriptId);
+          await db.Transcript.findByPk(silentTranscriptId);
         void expect(deletedTranscript).to.be.null;
-
         const deletedSummaries = await db.Summary.findAll({
-          where: { transcriptId: emptyTranscriptId },
+          where: { transcriptId: silentTranscriptId },
         });
         expect(deletedSummaries).to.have.lengthOf(0);
 
+        // Real call with substantial AI Transcript preserves the transcript
+        // and deletes only the empty AI minutes rows so it can re-sync.
+        const preservedTranscript =
+          await db.Transcript.findByPk(realCallTranscriptId);
+        void expect(preservedTranscript).to.not.be.null;
+        const remainingRealSummaries = await db.Summary.findAll({
+          where: { transcriptId: realCallTranscriptId },
+        });
+        expect(remainingRealSummaries.map((s) => s.key)).to.deep.equal([
+          AI_MEETING_TRANSCRIPT_KEY,
+        ]);
+        expect(remainingRealSummaries[0].markdown).to.equal(realTranscriptText);
+
+        // Non-empty AI minutes summary has disclaimer stripped in place.
         const cleanedSummary = await db.Summary.findOne({
           where: {
             transcriptId: dirtyTranscriptId,
@@ -216,6 +266,7 @@ describe("migration.ts", () => {
             "### 会议摘要\n\n\n**主题**\n\n讨论了进展。",
         );
 
+        // Clean short summary is untouched.
         const untouchedSummary = await db.Summary.findOne({
           where: {
             transcriptId: cleanTranscriptId,
@@ -224,20 +275,14 @@ describe("migration.ts", () => {
         });
         expect(untouchedSummary?.markdown).to.equal(cleanMarkdown);
       } finally {
-        await db.Summary.destroy({
-          where: {
-            transcriptId: [
-              emptyTranscriptId,
-              dirtyTranscriptId,
-              cleanTranscriptId,
-            ],
-          },
-        });
-        await db.Transcript.destroy({
-          where: {
-            id: [emptyTranscriptId, dirtyTranscriptId, cleanTranscriptId],
-          },
-        });
+        const ids = [
+          silentTranscriptId,
+          realCallTranscriptId,
+          dirtyTranscriptId,
+          cleanTranscriptId,
+        ];
+        await db.Summary.destroy({ where: { transcriptId: ids } });
+        await db.Transcript.destroy({ where: { id: ids } });
         await db.Group.destroy({ where: { id: group.id } });
       }
     });

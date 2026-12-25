@@ -4,8 +4,15 @@ import sequelize from "../database/sequelize";
 import meetingSequelize from "../database/meetingSequelize";
 import { procedure, router } from "../trpc";
 import { authIntegration } from "../auth";
-import { cleanFormattedAiMinutes } from "./formatMeetingMinutes";
-import { AI_MINUTES_SUMMARY_KEY } from "./summaries";
+import formatMeetingMinutes, {
+  cleanFormattedAiMinutes,
+} from "./formatMeetingMinutes";
+import {
+  AI_DS_MINUTES_KEY,
+  AI_MINUTES_SUMMARY_KEY,
+  AI_SPEAKER_MINUTES_KEY,
+  AI_TOPIC_MINUTES_KEY,
+} from "./summaries";
 
 export default router({
   // TODO: Should we require an Admin auth token separate from integration
@@ -41,11 +48,25 @@ async function migrateData() {
   await cleanupEmptyAiMinutesSummaries();
 }
 
+const RAW_AI_MINUTES_KEYS = new Set([
+  AI_DS_MINUTES_KEY,
+  AI_SPEAKER_MINUTES_KEY,
+  AI_TOPIC_MINUTES_KEY,
+]);
+
+// Threshold above which a non-AI-minutes sibling (e.g. AI Transcript or
+// Meeting Summary) is considered a real recorded call rather than mic noise.
+const SUBSTANTIAL_TRANSCRIPT_MIN_LENGTH = 100;
+
 /**
- * Deletes AI meeting minutes summaries (and their transcripts and sibling
- * summaries) that became effectively empty once Tencent Meeting's AI
- * disclaimer is stripped, and removes leftover AI disclaimers from non-empty
- * summaries.
+ * Cleans up AI meeting minutes summaries affected by Tencent Meeting's updated
+ * AI disclaimer:
+ * - For real calls that still have substantial sibling transcripts (e.g.
+ *   AI Transcript / Meeting Summary), preserves the transcript and deletes only
+ *   the empty AI minutes rows so recent calls can be re-synced automatically.
+ * - For silent/short calls with no substantial sibling transcripts, deletes the
+ *   transcript and all of its summaries.
+ * - For non-empty AI minutes summaries, strips leftover AI disclaimers.
  */
 async function cleanupEmptyAiMinutesSummaries() {
   const [results] = await sequelize.query(`
@@ -74,14 +95,14 @@ async function cleanupEmptyAiMinutesSummaries() {
     attributes: ["transcriptId", "markdown"],
   });
 
-  const emptyTranscriptIds: string[] = [];
+  const emptyAiTranscriptIds: string[] = [];
   const summariesToUpdate: Array<{ transcriptId: string; markdown: string }> =
     [];
 
   for (const summary of summaries) {
     const cleaned = cleanFormattedAiMinutes(summary.markdown);
     if (cleaned.length === 0) {
-      emptyTranscriptIds.push(summary.transcriptId);
+      emptyAiTranscriptIds.push(summary.transcriptId);
     } else if (cleaned !== summary.markdown) {
       summariesToUpdate.push({
         transcriptId: summary.transcriptId,
@@ -90,18 +111,73 @@ async function cleanupEmptyAiMinutesSummaries() {
     }
   }
 
-  if (emptyTranscriptIds.length === 0 && summariesToUpdate.length === 0) {
+  if (emptyAiTranscriptIds.length === 0 && summariesToUpdate.length === 0) {
     return;
   }
 
+  const transcriptsToDelete: string[] = [];
+  const summaryRowsToDelete: Array<{ transcriptId: string; key: string }> = [];
+
+  if (emptyAiTranscriptIds.length > 0) {
+    const allSiblings = await db.Summary.findAll({
+      where: { transcriptId: { [Op.in]: emptyAiTranscriptIds } },
+      attributes: ["transcriptId", "key", "markdown"],
+    });
+    const siblingsByTranscript = new Map<
+      string,
+      Array<{ key: string; markdown: string }>
+    >();
+    for (const row of allSiblings) {
+      const list = siblingsByTranscript.get(row.transcriptId) ?? [];
+      list.push({ key: row.key, markdown: row.markdown });
+      siblingsByTranscript.set(row.transcriptId, list);
+    }
+
+    for (const transcriptId of emptyAiTranscriptIds) {
+      const rows = siblingsByTranscript.get(transcriptId) ?? [];
+      const hasSubstantialSibling = rows.some((row) => {
+        if (row.key === AI_MINUTES_SUMMARY_KEY) return false;
+        if (RAW_AI_MINUTES_KEYS.has(row.key)) {
+          return formatMeetingMinutes(row.markdown).length > 0;
+        }
+        return row.markdown.trim().length > SUBSTANTIAL_TRANSCRIPT_MIN_LENGTH;
+      });
+
+      if (!hasSubstantialSibling) {
+        transcriptsToDelete.push(transcriptId);
+        continue;
+      }
+
+      // Preserve the Transcript and its substantial sibling transcripts; delete
+      // only the empty AI minutes rows so syncMeetings can re-fetch them.
+      for (const row of rows) {
+        const isEmptyRow =
+          row.key === AI_MINUTES_SUMMARY_KEY ||
+          (RAW_AI_MINUTES_KEYS.has(row.key) &&
+            formatMeetingMinutes(row.markdown).length === 0) ||
+          row.markdown.trim().length === 0;
+        if (isEmptyRow) {
+          summaryRowsToDelete.push({ transcriptId, key: row.key });
+        }
+      }
+    }
+  }
+
   await sequelize.transaction(async (transaction) => {
-    if (emptyTranscriptIds.length > 0) {
+    if (transcriptsToDelete.length > 0) {
       await db.Summary.destroy({
-        where: { transcriptId: { [Op.in]: emptyTranscriptIds } },
+        where: { transcriptId: { [Op.in]: transcriptsToDelete } },
         transaction,
       });
       await db.Transcript.destroy({
-        where: { id: { [Op.in]: emptyTranscriptIds } },
+        where: { id: { [Op.in]: transcriptsToDelete } },
+        transaction,
+      });
+    }
+
+    for (const { transcriptId, key } of summaryRowsToDelete) {
+      await db.Summary.destroy({
+        where: { transcriptId, key },
         transaction,
       });
     }

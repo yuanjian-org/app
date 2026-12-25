@@ -149,6 +149,19 @@ describe("formatMeetingMinutes", () => {
 
     expect(formatMeetingMinutes(input)).is.equal(expected);
   });
+  it("should ignore future standalone AI disclaimers in todo section", () => {
+    const input = `会议摘要
+
+
+
+会议待办
+
+暂无会议待办
+
+本纪要由腾讯元宝 AI 生成`;
+
+    expect(formatMeetingMinutes(input)).is.equal("");
+  });
 });
 
 describe("cleanFormattedAiMinutes", () => {

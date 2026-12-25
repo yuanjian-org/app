@@ -1,6 +1,6 @@
 const AI_DISCLAIMER_PATTERNS = [
   /（注：文档部分内容可能由\s*AI\s*生成）/g,
-  /(?:（)?(?:注：)?内容由\s*AI\s*生成[，,]?\s*仅供参考。?(?:）)?/g,
+  /(?:（)?(?:注：)?(?:以上)?内容由\s*AI\s*生成[，,]?\s*仅供参考。?(?:）)?/g,
 ];
 
 const BOLD_AI_DISCLAIMER_PATTERNS = AI_DISCLAIMER_PATTERNS.map(
@@ -10,6 +10,15 @@ const BOLD_AI_DISCLAIMER_PATTERNS = AI_DISCLAIMER_PATTERNS.map(
 const EMPTY_SECTION_PLACEHOLDERS = ["暂无会议待办", "暂无会议摘要"];
 
 const SPEAKER_STATS_PREFIX = /^发言时长（分钟[)）][：:][^\n]*(?:\n|$)/;
+
+const TODO_BULLET_PREFIX = /^[·*-]\s/;
+const GENERIC_AI_DISCLAIMER = /(?:AI\s*生成|仅供参考)/;
+
+function isStandaloneTodoDisclaimer(section: string): boolean {
+  return (
+    !TODO_BULLET_PREFIX.test(section) && GENERIC_AI_DISCLAIMER.test(section)
+  );
+}
 
 export function stripAiDisclaimers(text: string): string {
   let result = text;
@@ -40,7 +49,9 @@ export default function formatMeetingMinutes(minutes: string): string {
   let todo: string[];
   if (todoIndex >= 0) {
     summary = sections.slice(summaryStart, todoIndex);
-    todo = sections.slice(todoIndex + 1);
+    todo = sections
+      .slice(todoIndex + 1)
+      .filter((s) => !isStandaloneTodoDisclaimer(s));
   } else {
     summary = sections.slice(summaryStart);
     todo = [];
