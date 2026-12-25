@@ -9,7 +9,9 @@ import {
   listRecords,
   getSpeakerStats,
   FileAddresses,
+  Key2FileAddresses,
   MeetingRecord,
+  SpeakerStats,
   getTmUserIds,
 } from "../TencentMeeting";
 import {
@@ -18,7 +20,6 @@ import {
   summaryAttributes,
 } from "../database/models/attributesAndIncludes";
 import { computeDeletion, Summary, zSummary } from "../../shared/Summary";
-import { SpeakerStats } from "../TencentMeeting";
 import { generalBadRequestError, notFoundError } from "../errors";
 import { checkPermissionForGroupHistory } from "./groups";
 import axios from "axios";
@@ -31,16 +32,6 @@ import invariant from "shared/invariant";
 import pLimit from "p-limit";
 
 export const DISPLAYED_SUMMARY_KEY = "Displayed Summary";
-
-type Key2FileAddresses = Awaited<ReturnType<typeof getKey2FileAddresses>>;
-
-const ARCHIVAL_TENCENT_KEYS: ReadonlyArray<keyof Key2FileAddresses> = [
-  "ai_minutes",
-  "meeting_summary",
-  "ai_topic_minutes",
-  "ai_speaker_minutes",
-  "ai_meeting_transcripts",
-];
 
 export interface SummaryDescriptor {
   groupId: string;
@@ -431,8 +422,9 @@ async function processRecordFile({
 
   // Enqueue remaining raw Tencent exports for archival using their API field
   // names directly as summary keys.
-  for (const key of ARCHIVAL_TENCENT_KEYS) {
-    const siblingDesc = newDesc(key2addrs[key], key);
+  for (const [key, addrs] of Object.entries(key2addrs)) {
+    if (key === "ai_ds_minutes") continue;
+    const siblingDesc = newDesc(addrs, key);
     if (siblingDesc && !(await hasSummary(transcriptId, key))) {
       console.log(`Pushing ${logIds(key)}`);
       descs.push(siblingDesc);

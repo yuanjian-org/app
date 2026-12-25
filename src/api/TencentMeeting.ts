@@ -316,6 +316,19 @@ const zOptionalFileAddresses = z
   .optional();
 export type FileAddresses = TypeOf<typeof zOptionalFileAddresses>;
 
+const zKey2FileAddresses = z.object({
+  // Formatted into DISPLAYED_SUMMARY_KEY and also archived raw.
+  ai_ds_minutes: zOptionalFileAddresses,
+
+  // Remaining Tencent exports archived raw in the Summaries table.
+  ai_minutes: zOptionalFileAddresses,
+  ai_meeting_transcripts: zOptionalFileAddresses,
+  meeting_summary: zOptionalFileAddresses,
+  ai_topic_minutes: zOptionalFileAddresses,
+  ai_speaker_minutes: zOptionalFileAddresses,
+});
+export type Key2FileAddresses = TypeOf<typeof zKey2FileAddresses>;
+
 /**
  * Get record file download URLs given a meeting record id retrieved from
  * listRecords().
@@ -325,29 +338,14 @@ export type FileAddresses = TypeOf<typeof zOptionalFileAddresses>;
 export async function getKey2FileAddresses(
   recordFileId: string,
   tmUserId: string,
-) {
+): Promise<Key2FileAddresses> {
   console.log(LOG_HEADER, `getFileAddresses("${recordFileId}")`);
 
-  const zRes = z.object({
-    // Meeting minutes and TODOs
-    ai_minutes: zOptionalFileAddresses,
-
-    // Transcripts, summaries, minutes saved in the database but inaccessible
-    // to users.
-    ai_meeting_transcripts: zOptionalFileAddresses,
-    meeting_summary: zOptionalFileAddresses,
-    ai_topic_minutes: zOptionalFileAddresses,
-    ai_speaker_minutes: zOptionalFileAddresses,
-    ai_ds_minutes: zOptionalFileAddresses,
-  });
-
-  const res = zRes.parse(
+  return zKey2FileAddresses.parse(
     await tmRequest("GET", `/v1/addresses/${recordFileId}`, {
       userid: tmUserId,
     }),
   );
-
-  return res;
 }
 
 export type SpeakerStats = {

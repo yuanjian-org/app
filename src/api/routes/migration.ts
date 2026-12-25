@@ -4,7 +4,11 @@ import sequelize from "../database/sequelize";
 import meetingSequelize from "../database/meetingSequelize";
 import { procedure, router } from "../trpc";
 import { authIntegration } from "../auth";
-import { getKey2FileAddresses, getTmUserIds } from "../TencentMeeting";
+import {
+  getKey2FileAddresses,
+  getTmUserIds,
+  Key2FileAddresses,
+} from "../TencentMeeting";
 import formatMeetingMinutes, {
   isRawMeetingMinutes,
   SPEAKER_STATS_PREFIX,
@@ -47,7 +51,9 @@ async function migrateData() {
   await restoreOriginalAiMinutes();
 }
 
-const LEGACY_SUMMARY_KEY_RENAMES: ReadonlyArray<readonly [string, string]> = [
+const LEGACY_SUMMARY_KEY_RENAMES: ReadonlyArray<
+  readonly [string, keyof Key2FileAddresses]
+> = [
   ["智能纪要", "ai_minutes"],
   ["AI Transcript", "ai_meeting_transcripts"],
   ["Meeting Summary", "meeting_summary"],

@@ -535,9 +535,8 @@ describe("downloadSummaries functions", () => {
     void expect(getAddrsStub.calledWith(tidComplete, sinon.match.any)).to.be
       .false;
 
-    const aiQueued = descs
-      .filter((d) => d.key === "ai_minutes")
-      .map((d) => d.transcriptId);
-    expect(aiQueued).to.deep.equal([tidMissing]);
+    expect(descs.map((d) => [d.transcriptId, d.key])).to.deep.equal([
+      [tidMissing, "ai_minutes"],
+    ]);
   });
 });
