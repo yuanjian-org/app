@@ -1,7 +1,11 @@
+import { Op } from "sequelize";
+import db from "../database/db";
 import sequelize from "../database/sequelize";
 import meetingSequelize from "../database/meetingSequelize";
 import { procedure, router } from "../trpc";
 import { authIntegration } from "../auth";
+import { cleanFormattedAiMinutes } from "./formatMeetingMinutes";
+import { AI_MINUTES_SUMMARY_KEY } from "./summaries";
 
 export default router({
   // TODO: Should we require an Admin auth token separate from integration
@@ -34,6 +38,84 @@ async function migrateData() {
   console.log("Migrating DB data...");
 
   await migrateShudongUpvotes();
+  await cleanupEmptyAiMinutesSummaries();
+}
+
+/**
+ * Deletes AI meeting minutes summaries (and their transcripts and sibling
+ * summaries) that became effectively empty once Tencent Meeting's AI
+ * disclaimer is stripped, and removes leftover AI disclaimers from non-empty
+ * summaries.
+ */
+async function cleanupEmptyAiMinutesSummaries() {
+  const [results] = await sequelize.query(`
+    SELECT table_name
+    FROM information_schema.tables
+    WHERE table_name IN ('Summaries', 'Transcripts');
+  `);
+  const tables = (
+    results as Array<{ table_name?: string; TABLE_NAME?: string }>
+  ).map((r) => r.table_name || r.TABLE_NAME);
+
+  if (!tables.includes("Summaries") || !tables.includes("Transcripts")) {
+    return;
+  }
+
+  const summaries = await db.Summary.findAll({
+    where: {
+      key: AI_MINUTES_SUMMARY_KEY,
+      [Op.or]: [
+        { markdown: { [Op.like]: "%AI%生成%" } },
+        sequelize.where(sequelize.fn("length", sequelize.col("markdown")), {
+          [Op.lt]: 200,
+        }),
+      ],
+    },
+    attributes: ["transcriptId", "markdown"],
+  });
+
+  const emptyTranscriptIds: string[] = [];
+  const summariesToUpdate: Array<{ transcriptId: string; markdown: string }> =
+    [];
+
+  for (const summary of summaries) {
+    const cleaned = cleanFormattedAiMinutes(summary.markdown);
+    if (cleaned.length === 0) {
+      emptyTranscriptIds.push(summary.transcriptId);
+    } else if (cleaned !== summary.markdown) {
+      summariesToUpdate.push({
+        transcriptId: summary.transcriptId,
+        markdown: cleaned,
+      });
+    }
+  }
+
+  if (emptyTranscriptIds.length === 0 && summariesToUpdate.length === 0) {
+    return;
+  }
+
+  await sequelize.transaction(async (transaction) => {
+    if (emptyTranscriptIds.length > 0) {
+      await db.Summary.destroy({
+        where: { transcriptId: { [Op.in]: emptyTranscriptIds } },
+        transaction,
+      });
+      await db.Transcript.destroy({
+        where: { id: { [Op.in]: emptyTranscriptIds } },
+        transaction,
+      });
+    }
+
+    for (const { transcriptId, markdown } of summariesToUpdate) {
+      await db.Summary.update(
+        { markdown },
+        {
+          where: { transcriptId, key: AI_MINUTES_SUMMARY_KEY },
+          transaction,
+        },
+      );
+    }
+  });
 }
 
 /**

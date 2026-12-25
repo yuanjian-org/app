@@ -390,6 +390,13 @@ describe("downloadSummaries functions", () => {
 
   it("formatAiMinutesSummary should return null if summary is empty", () => {
     void expect(summariesModule.formatAiMinutesSummary("", [])).to.be.null;
+    const disclaimerOnly =
+      "会议摘要\n\n\n\n会议待办\n\n暂无会议待办\n\n内容由 AI 生成，仅供参考";
+    void expect(
+      summariesModule.formatAiMinutesSummary(disclaimerOnly, [
+        { speakerName: "Speaker 1", totalTime: 1 },
+      ]),
+    ).to.be.null;
   });
 
   it("formatAiMinutesSummary should format correctly", () => {
