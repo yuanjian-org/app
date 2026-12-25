@@ -31,12 +31,16 @@ import invariant from "shared/invariant";
 import pLimit from "p-limit";
 
 export const DISPLAYED_SUMMARY_KEY = "Displayed Summary";
-export const AI_MINUTES_SUMMARY_KEY = "智能纪要";
-export const AI_MEETING_TRANSCRIPT_KEY = "AI Transcript";
-export const MEETING_SUMMARY_KEY = "Meeting Summary";
-export const AI_TOPIC_MINUTES_KEY = "AI Topic Minutes";
-export const AI_SPEAKER_MINUTES_KEY = "AI Speaker Minutes";
-export const AI_DS_MINUTES_KEY = "AI DS Minutes";
+
+type Key2FileAddresses = Awaited<ReturnType<typeof getKey2FileAddresses>>;
+
+const ARCHIVAL_TENCENT_KEYS: ReadonlyArray<keyof Key2FileAddresses> = [
+  "ai_minutes",
+  "meeting_summary",
+  "ai_topic_minutes",
+  "ai_speaker_minutes",
+  "ai_meeting_transcripts",
+];
 
 export interface SummaryDescriptor {
   groupId: string;
@@ -210,7 +214,7 @@ export async function downloadSummaries() {
     descs.map((desc) =>
       limit(async () => {
         // processRecordFile() handles DISPLAYED_SUMMARY_KEY and raw
-        // AI_DS_MINUTES_KEY directly.
+        // ai_ds_minutes directly.
         invariant(
           desc.key != DISPLAYED_SUMMARY_KEY,
           `Key must not be displayed summary for ${desc.transcriptId}.`,
@@ -376,7 +380,7 @@ async function processRecordFile({
   startedAt: number;
   endedAt: number;
   speakerStats: SpeakerStats;
-  key2addrs: Awaited<ReturnType<typeof getKey2FileAddresses>>;
+  key2addrs: Key2FileAddresses;
   descs: SummaryDescriptor[];
   logPrefix: string;
 }) {
@@ -407,10 +411,10 @@ async function processRecordFile({
     }
   };
 
-  // Prefetch raw AI DS minutes so we can ignore recordings whose AI minutes
+  // Prefetch raw ai_ds_minutes so we can ignore recordings whose AI minutes
   // are still generating or empty, then store the formatted summary under
-  // DISPLAYED_SUMMARY_KEY and the raw original under AI_DS_MINUTES_KEY.
-  const rawDsDesc = newDesc(key2addrs.ai_ds_minutes, AI_DS_MINUTES_KEY);
+  // DISPLAYED_SUMMARY_KEY and the raw original under "ai_ds_minutes".
+  const rawDsDesc = newDesc(key2addrs.ai_ds_minutes, "ai_ds_minutes");
   if (!rawDsDesc) return;
   console.log(`Downloading ${logIds(rawDsDesc.key)}`);
   const rawDsMinutes = await downloadUrl(rawDsDesc.url);
@@ -425,20 +429,15 @@ async function processRecordFile({
   );
   await saveSummaryIfNotExist(rawDsDesc, rawDsMinutes);
 
-  // Enqueue remaining raw Tencent exports for archival.
-  const push = async (addrs: FileAddresses, key: string) => {
-    const siblingDesc = newDesc(addrs, key);
+  // Enqueue remaining raw Tencent exports for archival using their API field
+  // names directly as summary keys.
+  for (const key of ARCHIVAL_TENCENT_KEYS) {
+    const siblingDesc = newDesc(key2addrs[key], key);
     if (siblingDesc && !(await hasSummary(transcriptId, key))) {
       console.log(`Pushing ${logIds(key)}`);
       descs.push(siblingDesc);
     }
-  };
-
-  await push(key2addrs.ai_minutes, AI_MINUTES_SUMMARY_KEY);
-  await push(key2addrs.meeting_summary, MEETING_SUMMARY_KEY);
-  await push(key2addrs.ai_topic_minutes, AI_TOPIC_MINUTES_KEY);
-  await push(key2addrs.ai_speaker_minutes, AI_SPEAKER_MINUTES_KEY);
-  await push(key2addrs.ai_meeting_transcripts, AI_MEETING_TRANSCRIPT_KEY);
+  }
 }
 
 /**
@@ -467,11 +466,8 @@ export async function backfillMissingDisplayedSummaries(
           `EXISTS (` +
             `SELECT 1 FROM "Summaries" s ` +
             `WHERE s."transcriptId" = "Transcript"."id" ` +
-            `AND s."key" IN (` +
-            `${sequelize.escape(AI_MEETING_TRANSCRIPT_KEY)}, ` +
-            `${sequelize.escape(MEETING_SUMMARY_KEY)}` +
-            `) AND length(s."markdown") > ` +
-            `${SUBSTANTIAL_TRANSCRIPT_MIN_LENGTH}` +
+            `AND s."key" IN ('ai_meeting_transcripts', 'meeting_summary') ` +
+            `AND length(s."markdown") > ${SUBSTANTIAL_TRANSCRIPT_MIN_LENGTH}` +
             `)`,
         ),
       ],
@@ -498,7 +494,7 @@ export async function backfillMissingDisplayedSummaries(
     transcripts.map((t) =>
       limit(async () => {
         for (const tmUserId of tmUserIds) {
-          let key2addrs: Awaited<ReturnType<typeof getKey2FileAddresses>>;
+          let key2addrs: Key2FileAddresses;
           try {
             key2addrs = await getKey2FileAddresses(t.id, tmUserId);
           } catch {
