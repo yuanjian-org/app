@@ -1,6 +1,5 @@
 import { expect } from "chai";
 import formatMeetingMinutes, {
-  formatAiMinutesSummary,
   formatSpeakerStats,
 } from "./formatMeetingMinutes";
 
@@ -142,30 +141,5 @@ describe("formatSpeakerStats", () => {
         { speakerName: "小红", totalTime: 0 },
       ]),
     ).to.equal("发言时长：小明：100%，小红：0%\n");
-  });
-});
-
-describe("formatAiMinutesSummary", () => {
-  it("should return null if summary is empty", () => {
-    void expect(formatAiMinutesSummary("", [])).to.be.null;
-    const disclaimerOnly =
-      "会议摘要\n\n\n\n会议待办\n\n暂无会议待办\n\n" +
-      "内容由 AI 生成，仅供参考";
-    void expect(
-      formatAiMinutesSummary(disclaimerOnly, [
-        { speakerName: "Speaker 1", totalTime: 1 },
-      ]),
-    ).to.be.null;
-  });
-
-  it("should prepend speaker stats to formatted minutes", () => {
-    const summary = "会议摘要\n\nSome important points.";
-    const res = formatAiMinutesSummary(summary, [
-      { speakerName: "Speaker 1", totalTime: 600000 },
-      { speakerName: "Speaker 2", totalTime: 400000 },
-    ]);
-    void expect(res).to.not.be.null;
-    expect(res).to.include("发言时长：Speaker 1：60%，Speaker 2：40%\n");
-    expect(res).to.include("Some important points.");
   });
 });

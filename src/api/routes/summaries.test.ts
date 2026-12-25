@@ -5,7 +5,7 @@ import sinon from "sinon";
 
 import { expect } from "chai";
 import crypto from "crypto";
-import { Transaction } from "sequelize";
+import { Op, Transaction } from "sequelize";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
 import {
@@ -131,49 +131,53 @@ describe("summaries", () => {
       expect(raw?.markdown).to.equal("raw minutes");
     });
 
-    it("should update an existing Transcript without overwriting Summary", async () => {
-      const group = await createTestGroup();
-      const existingTranscript = await createTestTranscript(group.id);
-      await createTestSummary(existingTranscript.id, "existing markdown");
+    it(
+      "should update an existing Transcript without overwriting an " +
+        "existing Summary",
+      async () => {
+        const group = await createTestGroup();
+        const existingTranscript = await createTestTranscript(group.id);
+        await createTestSummary(existingTranscript.id, "existing markdown");
 
-      const startedAt = Date.now() - 1000 * 60 * 60;
-      const endedAt = Date.now();
+        const startedAt = Date.now() - 1000 * 60 * 60;
+        const endedAt = Date.now();
 
-      await saveSummariesIfNotExist(
-        {
-          transcriptId: existingTranscript.id,
-          groupId: group.id,
-          startedAt,
-          endedAt,
-        },
-        [
-          { key: DISPLAYED_SUMMARY_KEY, markdown: "new markdown" },
-          { key: "ai_minutes", markdown: "raw ai minutes" },
-        ],
-        transaction,
-      );
+        await saveSummariesIfNotExist(
+          {
+            transcriptId: existingTranscript.id,
+            groupId: group.id,
+            startedAt,
+            endedAt,
+          },
+          [
+            { key: DISPLAYED_SUMMARY_KEY, markdown: "new markdown" },
+            { key: "ai_minutes", markdown: "raw ai minutes" },
+          ],
+          transaction,
+        );
 
-      const transcript = await db.Transcript.findByPk(existingTranscript.id, {
-        transaction,
-      });
-      expect(transcript?.startedAt?.getTime()).to.equal(startedAt);
-      expect(transcript?.endedAt?.getTime()).to.equal(endedAt);
+        const transcript = await db.Transcript.findByPk(existingTranscript.id, {
+          transaction,
+        });
+        expect(transcript?.startedAt?.getTime()).to.equal(startedAt);
+        expect(transcript?.endedAt?.getTime()).to.equal(endedAt);
 
-      const existing = await db.Summary.findOne({
-        where: {
-          transcriptId: existingTranscript.id,
-          key: DISPLAYED_SUMMARY_KEY,
-        },
-        transaction,
-      });
-      expect(existing?.markdown).to.equal("existing markdown");
+        const existing = await db.Summary.findOne({
+          where: {
+            transcriptId: existingTranscript.id,
+            key: DISPLAYED_SUMMARY_KEY,
+          },
+          transaction,
+        });
+        expect(existing?.markdown).to.equal("existing markdown");
 
-      const added = await db.Summary.findOne({
-        where: { transcriptId: existingTranscript.id, key: "ai_minutes" },
-        transaction,
-      });
-      expect(added?.markdown).to.equal("raw ai minutes");
-    });
+        const added = await db.Summary.findOne({
+          where: { transcriptId: existingTranscript.id, key: "ai_minutes" },
+          transaction,
+        });
+        expect(added?.markdown).to.equal("raw ai minutes");
+      },
+    );
 
     it("should do nothing when given an empty summaries list", async () => {
       const group = await createTestGroup();
@@ -429,25 +433,278 @@ describe("downloadSummaries functions", () => {
     return group;
   }
 
-  it("downloadSummaries saves formatted and raw summaries for ready records", async () => {
-    const now = Date.now();
-    const startedAt = now - 60 * 60 * 1000;
-    const endedAt = now - 10 * 60 * 1000;
-    const meetingId = `m-dl-${crypto.randomUUID()}`;
-    const transcriptId = `f-dl-${crypto.randomUUID()}`;
-    const group = await createMeetingHistoryForRecord(
-      meetingId,
-      startedAt,
-      endedAt,
-    );
+  it(
+    "downloadSummaries saves formatted and raw summaries for multiple " +
+      "ready records",
+    async () => {
+      const now = Date.now();
+      const startedAt = now - 60 * 60 * 1000;
+      const endedAt = now - 10 * 60 * 1000;
+      const meetingId1 = `m-dl1-${crypto.randomUUID()}`;
+      const meetingId2 = `m-dl2-${crypto.randomUUID()}`;
+      const transcriptId1 = `f-dl1-${crypto.randomUUID()}`;
+      const transcriptId2 = `f-dl2-${crypto.randomUUID()}`;
+      const group1 = await createMeetingHistoryForRecord(
+        meetingId1,
+        startedAt,
+        endedAt,
+      );
+      const group2 = await createMeetingHistoryForRecord(
+        meetingId2,
+        startedAt,
+        endedAt,
+      );
 
-    sinon.stub(tencentMeetingModule, "getTmUserIds").resolves(["tm-user"]);
-    const listRecordsStub = sinon
-      .stub(tencentMeetingModule, "listRecords")
-      .resolves([
+      sinon.stub(tencentMeetingModule, "getTmUserIds").resolves(["tm-user"]);
+      const listRecordsStub = sinon
+        .stub(tencentMeetingModule, "listRecords")
+        .resolves([
+          {
+            meeting_id: meetingId1,
+            meeting_record_id: "mr1",
+            state: 3,
+            record_files: [
+              {
+                record_file_id: transcriptId1,
+                record_start_time: startedAt,
+                record_end_time: endedAt,
+              },
+            ],
+          },
+          {
+            meeting_id: meetingId2,
+            meeting_record_id: "mr2",
+            state: 3,
+            record_files: [
+              {
+                record_file_id: transcriptId2,
+                record_start_time: startedAt,
+                record_end_time: endedAt,
+              },
+            ],
+          },
+          {
+            meeting_id: "m-not-ready",
+            meeting_record_id: "mr3",
+            state: 2,
+            record_files: [],
+          },
+        ]);
+
+      sinon
+        .stub(tencentMeetingModule, "getSpeakerStats")
+        .resolves([{ speakerName: "Alice", totalTime: 60_000 }]);
+      const addrStub = sinon.stub(tencentMeetingModule, "getKey2FileAddresses");
+      addrStub.withArgs(transcriptId1, "tm-user").resolves({
+        ai_ds_minutes: [
+          { file_type: "txt", download_address: "https://example.com/ds1.txt" },
+        ],
+        ai_minutes: [
+          { file_type: "txt", download_address: "https://example.com/ai1.txt" },
+        ],
+        meeting_summary: [
+          { file_type: "pdf", download_address: "https://example.com/sum.pdf" },
+        ],
+      });
+      addrStub.withArgs(transcriptId2, "tm-user").resolves({
+        ai_ds_minutes: [
+          { file_type: "txt", download_address: "https://example.com/ds2.txt" },
+        ],
+      });
+
+      const axiosStub = sinon.stub(axios, "get");
+      axiosStub
+        .withArgs("https://example.com/ds1.txt")
+        .resolves({ data: "会议摘要\n\nSome important points." });
+      axiosStub
+        .withArgs("https://example.com/ai1.txt")
+        .resolves({ data: "raw ai minutes" });
+      axiosStub
+        .withArgs("https://example.com/ds2.txt")
+        .resolves({ data: "会议摘要\n\nSecond meeting points." });
+
+      await summariesModule.downloadSummaries(transaction);
+
+      void expect(listRecordsStub.calledWith("tm-user")).to.be.true;
+
+      const transcript1 = await db.Transcript.findByPk(transcriptId1, {
+        transaction,
+      });
+      expect(transcript1?.groupId).to.equal(group1.id);
+
+      const saved1 = await db.Summary.findAll({
+        where: { transcriptId: transcriptId1 },
+        transaction,
+      });
+      const byKey1 = new Map(saved1.map((s) => [s.key, s.markdown]));
+      expect(byKey1.get(DISPLAYED_SUMMARY_KEY)).to.include(
+        "发言时长：Alice：100%",
+      );
+      expect(byKey1.get(DISPLAYED_SUMMARY_KEY)).to.include(
+        "Some important points.",
+      );
+      expect(byKey1.get("ai_ds_minutes")).to.equal(
+        "会议摘要\n\nSome important points.",
+      );
+      expect(byKey1.get("ai_minutes")).to.equal("raw ai minutes");
+      expect(byKey1.has("meeting_summary")).to.equal(false);
+
+      const transcript2 = await db.Transcript.findByPk(transcriptId2, {
+        transaction,
+      });
+      expect(transcript2?.groupId).to.equal(group2.id);
+      const saved2 = await db.Summary.findOne({
+        where: { transcriptId: transcriptId2, key: DISPLAYED_SUMMARY_KEY },
+        transaction,
+      });
+      expect(saved2?.markdown).to.include("Second meeting points.");
+    },
+  );
+
+  it(
+    "downloadSummaries runs without a shared transaction and isolates " +
+      "per-record failures across tmUserIds",
+    async () => {
+      const now = Date.now();
+      const startedAt = now - 40 * 60 * 1000;
+      const endedAt = now - 5 * 60 * 1000;
+      const meetingIdOk = `m-notx-ok-${crypto.randomUUID()}`;
+      const meetingIdFail = `m-notx-fail-${crypto.randomUUID()}`;
+      const transcriptOk = `f-notx-ok-${crypto.randomUUID()}`;
+      const transcriptFail = `f-notx-fail-${crypto.randomUUID()}`;
+
+      const group = await db.Group.create({
+        name: "NoTx Test Group",
+        public: true,
+      });
+      await db.MeetingHistory.bulkCreate([
+        {
+          meetingId: meetingIdFail,
+          groupId: group.id,
+          createdAt: new Date(startedAt - 60_000),
+          endedBefore: new Date(endedAt + 60_000),
+        },
+        {
+          meetingId: meetingIdOk,
+          groupId: group.id,
+          createdAt: new Date(startedAt - 60_000),
+          endedBefore: new Date(endedAt + 60_000),
+        },
+      ]);
+
+      try {
+        sinon
+          .stub(tencentMeetingModule, "getTmUserIds")
+          .resolves(["tm-user-1", "tm-user-2"]);
+        const listStub = sinon.stub(tencentMeetingModule, "listRecords");
+        listStub.withArgs("tm-user-1").resolves([
+          {
+            meeting_id: meetingIdFail,
+            meeting_record_id: "mr-fail",
+            state: 3,
+            record_files: [
+              {
+                record_file_id: transcriptFail,
+                record_start_time: startedAt,
+                record_end_time: endedAt,
+              },
+            ],
+          },
+        ]);
+        listStub.withArgs("tm-user-2").resolves([
+          {
+            meeting_id: meetingIdOk,
+            meeting_record_id: "mr-ok",
+            state: 3,
+            record_files: [
+              {
+                record_file_id: transcriptOk,
+                record_start_time: startedAt,
+                record_end_time: endedAt,
+              },
+            ],
+          },
+        ]);
+
+        const addrStub = sinon.stub(
+          tencentMeetingModule,
+          "getKey2FileAddresses",
+        );
+        addrStub
+          .withArgs(transcriptFail, "tm-user-1")
+          .rejects(new Error("transient API error"));
+        addrStub.withArgs(transcriptOk, "tm-user-2").resolves({
+          ai_ds_minutes: [
+            {
+              file_type: "txt",
+              download_address: "https://example.com/ok-ds.txt",
+            },
+          ],
+        });
+        sinon.stub(tencentMeetingModule, "getSpeakerStats").resolves([]);
+        const axiosStub = sinon.stub(axios, "get");
+        axiosStub
+          .withArgs("https://example.com/ok-ds.txt")
+          .resolves({ data: "会议摘要\n\nPersisted without shared tx." });
+
+        let caughtError: unknown = null;
+        try {
+          await summariesModule.downloadSummaries();
+        } catch (err) {
+          caughtError = err;
+        }
+        expect((caughtError as Error | null)?.message).to.include(
+          "Failed to process 1 meeting record(s)",
+        );
+
+        const saved = await db.Summary.findOne({
+          where: { transcriptId: transcriptOk, key: DISPLAYED_SUMMARY_KEY },
+        });
+        expect(saved?.markdown).to.include("Persisted without shared tx.");
+      } finally {
+        await db.Summary.destroy({
+          where: { transcriptId: { [Op.in]: [transcriptOk, transcriptFail] } },
+        });
+        await db.Transcript.destroy({
+          where: { id: { [Op.in]: [transcriptOk, transcriptFail] } },
+        });
+        await db.MeetingHistory.destroy({
+          where: { meetingId: { [Op.in]: [meetingIdOk, meetingIdFail] } },
+        });
+        await db.Group.destroy({ where: { id: group.id } });
+      }
+    },
+  );
+
+  it(
+    "processRecord skips empty ai_ds_minutes without calling " +
+      "getSpeakerStats",
+    async () => {
+      const now = Date.now();
+      const startedAt = now - 30 * 60 * 1000;
+      const endedAt = now - 5 * 60 * 1000;
+      const meetingId = `m-empty-${crypto.randomUUID()}`;
+      const transcriptId = `f-empty-${crypto.randomUUID()}`;
+      await createMeetingHistoryForRecord(meetingId, startedAt, endedAt);
+
+      const speakerStub = sinon.stub(tencentMeetingModule, "getSpeakerStats");
+      sinon.stub(tencentMeetingModule, "getKey2FileAddresses").resolves({
+        ai_ds_minutes: [
+          { file_type: "txt", download_address: "https://example.com/ds.txt" },
+        ],
+        ai_minutes: [
+          { file_type: "txt", download_address: "https://example.com/ai.txt" },
+        ],
+      });
+      const axiosStub = sinon.stub(axios, "get");
+      axiosStub
+        .withArgs("https://example.com/ds.txt")
+        .resolves({ data: "会议摘要\n\n暂无会议摘要" });
+
+      await summariesModule.processRecord(
         {
           meeting_id: meetingId,
-          meeting_record_id: "mr1",
+          meeting_record_id: "mr-empty",
           state: 3,
           record_files: [
             {
@@ -457,107 +714,217 @@ describe("downloadSummaries functions", () => {
             },
           ],
         },
+        "tm-user",
+        transaction,
+      );
+
+      void expect(speakerStub.called).to.be.false;
+      void expect(await db.Transcript.findByPk(transcriptId, { transaction }))
+        .to.be.null;
+      expect(axiosStub.callCount).to.equal(1);
+    },
+  );
+
+  it(
+    "processRecord persists displayed summary even when an archival " +
+      "download fails",
+    async () => {
+      const now = Date.now();
+      const startedAt = now - 30 * 60 * 1000;
+      const endedAt = now - 5 * 60 * 1000;
+      const meetingId = `m-partial-err-${crypto.randomUUID()}`;
+      const transcriptId = `f-partial-err-${crypto.randomUUID()}`;
+      await createMeetingHistoryForRecord(meetingId, startedAt, endedAt);
+
+      sinon.stub(tencentMeetingModule, "getSpeakerStats").resolves([]);
+      sinon.stub(tencentMeetingModule, "getKey2FileAddresses").resolves({
+        ai_ds_minutes: [
+          { file_type: "txt", download_address: "https://example.com/ds.txt" },
+        ],
+        ai_minutes: [
+          { file_type: "txt", download_address: "https://example.com/bad.txt" },
+        ],
+        meeting_summary: [
+          { file_type: "txt", download_address: "https://example.com/ok.txt" },
+        ],
+      });
+
+      const axiosStub = sinon.stub(axios, "get");
+      axiosStub
+        .withArgs("https://example.com/ds.txt")
+        .resolves({ data: "会议摘要\n\nImportant discussion." });
+      axiosStub
+        .withArgs("https://example.com/bad.txt")
+        .rejects(new Error("download timeout"));
+      axiosStub
+        .withArgs("https://example.com/ok.txt")
+        .resolves({ data: "raw meeting summary" });
+
+      await summariesModule.processRecord(
         {
-          meeting_id: "m-not-ready",
-          meeting_record_id: "mr2",
-          state: 2,
+          meeting_id: meetingId,
+          meeting_record_id: "mr-partial-err",
+          state: 3,
+          record_files: [
+            {
+              record_file_id: transcriptId,
+              record_start_time: startedAt,
+              record_end_time: endedAt,
+            },
+          ],
+        },
+        "tm-user",
+        transaction,
+      );
+
+      const saved = await db.Summary.findAll({
+        where: { transcriptId },
+        transaction,
+      });
+      const byKey = new Map(saved.map((s) => [s.key, s.markdown]));
+      expect(byKey.get(DISPLAYED_SUMMARY_KEY)).to.include(
+        "Important discussion.",
+      );
+      expect(byKey.get("ai_ds_minutes")).to.equal(
+        "会议摘要\n\nImportant discussion.",
+      );
+      expect(byKey.get("meeting_summary")).to.equal("raw meeting summary");
+      expect(byKey.has("ai_minutes")).to.equal(false);
+    },
+  );
+
+  it(
+    "processRecord computes min/max timestamps across multiple " +
+      "record_files",
+    async () => {
+      const now = Date.now();
+      const start1 = now - 60 * 60 * 1000;
+      const end1 = now - 40 * 60 * 1000;
+      const start2 = now - 35 * 60 * 1000;
+      const end2 = now - 10 * 60 * 1000;
+      const meetingId = `m-multi-${crypto.randomUUID()}`;
+      const file1 = `f-multi1-${crypto.randomUUID()}`;
+      const file2 = `f-multi2-${crypto.randomUUID()}`;
+      await createMeetingHistoryForRecord(meetingId, start1, end2);
+
+      sinon.stub(tencentMeetingModule, "getSpeakerStats").resolves([]);
+      sinon.stub(tencentMeetingModule, "getKey2FileAddresses").resolves({
+        ai_ds_minutes: [
+          { file_type: "txt", download_address: "https://example.com/ds.txt" },
+        ],
+      });
+      const axiosStub = sinon.stub(axios, "get");
+      axiosStub
+        .withArgs("https://example.com/ds.txt")
+        .resolves({ data: "会议摘要\n\nMulti-file summary." });
+
+      await summariesModule.processRecord(
+        {
+          meeting_id: meetingId,
+          meeting_record_id: "mr-multi",
+          state: 3,
+          record_files: [
+            {
+              record_file_id: file1,
+              record_start_time: start1,
+              record_end_time: end1,
+            },
+            {
+              record_file_id: file2,
+              record_start_time: start2,
+              record_end_time: end2,
+            },
+          ],
+        },
+        "tm-user",
+        transaction,
+      );
+
+      const t1 = await db.Transcript.findByPk(file1, { transaction });
+      const t2 = await db.Transcript.findByPk(file2, { transaction });
+      expect(t1?.startedAt?.getTime()).to.equal(start1);
+      expect(t1?.endedAt?.getTime()).to.equal(end2);
+      expect(t2?.startedAt?.getTime()).to.equal(start1);
+      expect(t2?.endedAt?.getTime()).to.equal(end2);
+    },
+  );
+
+  it(
+    "processRecord ignores empty record_files, missing history, and missing " +
+      "ai_ds_minutes txt URL",
+    async () => {
+      const addrStub = sinon.stub(tencentMeetingModule, "getKey2FileAddresses");
+      const speakerStub = sinon.stub(tencentMeetingModule, "getSpeakerStats");
+
+      // Empty record_files
+      await summariesModule.processRecord(
+        {
+          meeting_id: "m-no-files",
+          meeting_record_id: "mr-no-files",
+          state: 3,
           record_files: [],
         },
-      ]);
+        "tm-user",
+        transaction,
+      );
 
-    sinon
-      .stub(tencentMeetingModule, "getSpeakerStats")
-      .resolves([{ speakerName: "Alice", totalTime: 60_000 }]);
-    sinon.stub(tencentMeetingModule, "getKey2FileAddresses").resolves({
-      ai_ds_minutes: [
-        { file_type: "txt", download_address: "https://example.com/ds.txt" },
-      ],
-      ai_minutes: [
-        { file_type: "txt", download_address: "https://example.com/ai.txt" },
-      ],
-      meeting_summary: [
-        { file_type: "pdf", download_address: "https://example.com/sum.pdf" },
-      ],
-    });
+      // No matching MeetingHistory
+      const now = Date.now();
+      const startedAt = now - 20 * 60 * 1000;
+      const endedAt = now - 5 * 60 * 1000;
+      await summariesModule.processRecord(
+        {
+          meeting_id: `m-no-history-${crypto.randomUUID()}`,
+          meeting_record_id: "mr-no-history",
+          state: 3,
+          record_files: [
+            {
+              record_file_id: `f-no-history-${crypto.randomUUID()}`,
+              record_start_time: startedAt,
+              record_end_time: endedAt,
+            },
+          ],
+        },
+        "tm-user",
+        transaction,
+      );
+      void expect(addrStub.called).to.be.false;
 
-    const axiosStub = sinon.stub(axios, "get");
-    axiosStub
-      .withArgs("https://example.com/ds.txt")
-      .resolves({ data: "会议摘要\n\nSome important points." });
-    axiosStub
-      .withArgs("https://example.com/ai.txt")
-      .resolves({ data: "raw ai minutes" });
-
-    await summariesModule.downloadSummaries(transaction);
-
-    void expect(listRecordsStub.calledWith("tm-user")).to.be.true;
-
-    const transcript = await db.Transcript.findByPk(transcriptId, {
-      transaction,
-    });
-    expect(transcript?.groupId).to.equal(group.id);
-
-    const saved = await db.Summary.findAll({
-      where: { transcriptId },
-      transaction,
-    });
-    const byKey = new Map(saved.map((s) => [s.key, s.markdown]));
-    expect(byKey.get(DISPLAYED_SUMMARY_KEY)).to.include(
-      "发言时长：Alice：100%",
-    );
-    expect(byKey.get(DISPLAYED_SUMMARY_KEY)).to.include(
-      "Some important points.",
-    );
-    expect(byKey.get("ai_ds_minutes")).to.equal(
-      "会议摘要\n\nSome important points.",
-    );
-    expect(byKey.get("ai_minutes")).to.equal("raw ai minutes");
-    expect(byKey.has("meeting_summary")).to.equal(false);
-  });
-
-  it("processRecord skips empty ai_ds_minutes and saves nothing", async () => {
-    const now = Date.now();
-    const startedAt = now - 30 * 60 * 1000;
-    const endedAt = now - 5 * 60 * 1000;
-    const meetingId = `m-empty-${crypto.randomUUID()}`;
-    const transcriptId = `f-empty-${crypto.randomUUID()}`;
-    await createMeetingHistoryForRecord(meetingId, startedAt, endedAt);
-
-    sinon.stub(tencentMeetingModule, "getSpeakerStats").resolves([]);
-    sinon.stub(tencentMeetingModule, "getKey2FileAddresses").resolves({
-      ai_ds_minutes: [
-        { file_type: "txt", download_address: "https://example.com/ds.txt" },
-      ],
-      ai_minutes: [
-        { file_type: "txt", download_address: "https://example.com/ai.txt" },
-      ],
-    });
-    const axiosStub = sinon.stub(axios, "get");
-    axiosStub
-      .withArgs("https://example.com/ds.txt")
-      .resolves({ data: "会议摘要\n\n暂无会议摘要" });
-
-    await summariesModule.processRecord(
-      {
-        meeting_id: meetingId,
-        meeting_record_id: "mr-empty",
-        state: 3,
-        record_files: [
-          {
-            record_file_id: transcriptId,
-            record_start_time: startedAt,
-            record_end_time: endedAt,
-          },
+      // Missing txt URL for ai_ds_minutes
+      const meetingId = `m-no-ds-${crypto.randomUUID()}`;
+      const transcriptId = `f-no-ds-${crypto.randomUUID()}`;
+      await createMeetingHistoryForRecord(meetingId, startedAt, endedAt);
+      addrStub.resolves({
+        ai_ds_minutes: [
+          { file_type: "pdf", download_address: "https://example.com/ds.pdf" },
         ],
-      },
-      "tm-user",
-      transaction,
-    );
+        ai_minutes: [
+          { file_type: "txt", download_address: "https://example.com/ai.txt" },
+        ],
+      });
 
-    void expect(await db.Transcript.findByPk(transcriptId, { transaction })).to
-      .be.null;
-    expect(axiosStub.callCount).to.equal(1);
-  });
+      await summariesModule.processRecord(
+        {
+          meeting_id: meetingId,
+          meeting_record_id: "mr-no-ds",
+          state: 3,
+          record_files: [
+            {
+              record_file_id: transcriptId,
+              record_start_time: startedAt,
+              record_end_time: endedAt,
+            },
+          ],
+        },
+        "tm-user",
+        transaction,
+      );
+
+      void expect(speakerStub.called).to.be.false;
+      void expect(await db.Transcript.findByPk(transcriptId, { transaction }))
+        .to.be.null;
+    },
+  );
 
   it("processRecord skips API calls when all summary keys exist", async () => {
     const now = Date.now();
@@ -605,74 +972,163 @@ describe("downloadSummaries functions", () => {
     void expect(speakerStub.called).to.be.false;
   });
 
-  it("processRecord downloads only missing raw keys when displayed exists", async () => {
-    const now = Date.now();
-    const startedAt = now - 30 * 60 * 1000;
-    const endedAt = now - 5 * 60 * 1000;
-    const meetingId = `m-partial-${crypto.randomUUID()}`;
-    const transcriptId = `f-partial-${crypto.randomUUID()}`;
-    const group = await createMeetingHistoryForRecord(
-      meetingId,
-      startedAt,
-      endedAt,
-    );
+  it(
+    "processRecord downloads only missing raw keys when displayed exists " +
+      "and skips empty ai_ds_minutes placeholder",
+    async () => {
+      const now = Date.now();
+      const startedAt = now - 30 * 60 * 1000;
+      const endedAt = now - 5 * 60 * 1000;
+      const meetingId = `m-partial-${crypto.randomUUID()}`;
+      const transcriptId = `f-partial-${crypto.randomUUID()}`;
+      const group = await createMeetingHistoryForRecord(
+        meetingId,
+        startedAt,
+        endedAt,
+      );
 
-    await saveSummariesIfNotExist(
-      { transcriptId, groupId: group.id, startedAt, endedAt },
-      [
-        { key: DISPLAYED_SUMMARY_KEY, markdown: "already formatted" },
-        { key: "ai_ds_minutes", markdown: "already raw ds" },
-      ],
-      transaction,
-    );
+      await saveSummariesIfNotExist(
+        { transcriptId, groupId: group.id, startedAt, endedAt },
+        [{ key: DISPLAYED_SUMMARY_KEY, markdown: "already formatted" }],
+        transaction,
+      );
 
-    const speakerStub = sinon.stub(tencentMeetingModule, "getSpeakerStats");
-    sinon.stub(tencentMeetingModule, "getKey2FileAddresses").resolves({
-      ai_ds_minutes: [
-        { file_type: "txt", download_address: "https://example.com/ds.txt" },
-      ],
-      ai_minutes: [
-        { file_type: "txt", download_address: "https://example.com/ai.txt" },
-      ],
-    });
-    const axiosStub = sinon
-      .stub(axios, "get")
-      .withArgs("https://example.com/ai.txt")
-      .resolves({ data: "newly archived ai_minutes" });
-
-    await summariesModule.processRecord(
-      {
-        meeting_id: meetingId,
-        meeting_record_id: "mr-partial",
-        state: 3,
-        record_files: [
-          {
-            record_file_id: transcriptId,
-            record_start_time: startedAt,
-            record_end_time: endedAt,
-          },
+      const speakerStub = sinon.stub(tencentMeetingModule, "getSpeakerStats");
+      sinon.stub(tencentMeetingModule, "getKey2FileAddresses").resolves({
+        ai_ds_minutes: [
+          { file_type: "txt", download_address: "https://example.com/ds.txt" },
         ],
-      },
-      "tm-user",
-      transaction,
-    );
+        ai_minutes: [
+          { file_type: "txt", download_address: "https://example.com/ai.txt" },
+        ],
+      });
+      const axiosStub = sinon.stub(axios, "get");
+      axiosStub
+        .withArgs("https://example.com/ds.txt")
+        .resolves({ data: "会议摘要\n\n暂无会议摘要" });
+      axiosStub
+        .withArgs("https://example.com/ai.txt")
+        .resolves({ data: "newly archived ai_minutes" });
 
-    void expect(speakerStub.called).to.be.false;
-    expect(axiosStub.callCount).to.equal(1);
+      await summariesModule.processRecord(
+        {
+          meeting_id: meetingId,
+          meeting_record_id: "mr-partial",
+          state: 3,
+          record_files: [
+            {
+              record_file_id: transcriptId,
+              record_start_time: startedAt,
+              record_end_time: endedAt,
+            },
+          ],
+        },
+        "tm-user",
+        transaction,
+      );
 
-    const archived = await db.Summary.findOne({
-      where: { transcriptId, key: "ai_minutes" },
-      transaction,
-    });
-    expect(archived?.markdown).to.equal("newly archived ai_minutes");
-  });
+      void expect(speakerStub.called).to.be.false;
+      expect(axiosStub.callCount).to.equal(2);
 
-  it("downloadUrl should return data", async () => {
-    const axiosGetStub = sinon
-      .stub(axios, "get")
-      .resolves({ data: "summary content" });
-    const content = await summariesModule.downloadUrl("http://example.com");
-    void expect(axiosGetStub.calledWith("http://example.com")).to.be.true;
-    expect(content).to.equal("summary content");
-  });
+      const archived = await db.Summary.findOne({
+        where: { transcriptId, key: "ai_minutes" },
+        transaction,
+      });
+      expect(archived?.markdown).to.equal("newly archived ai_minutes");
+
+      const emptyDs = await db.Summary.findOne({
+        where: { transcriptId, key: "ai_ds_minutes" },
+        transaction,
+      });
+      void expect(emptyDs).to.be.null;
+    },
+  );
+
+  it(
+    "processRecord preserves existing ai_ds_minutes when creating missing " +
+      "displayed summary",
+    async () => {
+      const now = Date.now();
+      const startedAt = now - 30 * 60 * 1000;
+      const endedAt = now - 5 * 60 * 1000;
+      const meetingId = `m-raw-only-${crypto.randomUUID()}`;
+      const transcriptId = `f-raw-only-${crypto.randomUUID()}`;
+      const group = await createMeetingHistoryForRecord(
+        meetingId,
+        startedAt,
+        endedAt,
+      );
+
+      await saveSummariesIfNotExist(
+        { transcriptId, groupId: group.id, startedAt, endedAt },
+        [{ key: "ai_ds_minutes", markdown: "original archived raw ds" }],
+        transaction,
+      );
+
+      sinon.stub(tencentMeetingModule, "getSpeakerStats").resolves([]);
+      sinon.stub(tencentMeetingModule, "getKey2FileAddresses").resolves({
+        ai_ds_minutes: [
+          { file_type: "txt", download_address: "https://example.com/ds.txt" },
+        ],
+      });
+      const axiosStub = sinon.stub(axios, "get");
+      axiosStub
+        .withArgs("https://example.com/ds.txt")
+        .resolves({ data: "会议摘要\n\nNewly fetched ds." });
+
+      await summariesModule.processRecord(
+        {
+          meeting_id: meetingId,
+          meeting_record_id: "mr-raw-only",
+          state: 3,
+          record_files: [
+            {
+              record_file_id: transcriptId,
+              record_start_time: startedAt,
+              record_end_time: endedAt,
+            },
+          ],
+        },
+        "tm-user",
+        transaction,
+      );
+
+      expect(axiosStub.callCount).to.equal(1);
+      const saved = await db.Summary.findAll({
+        where: { transcriptId },
+        transaction,
+      });
+      const byKey = new Map(saved.map((s) => [s.key, s.markdown]));
+      expect(byKey.get(DISPLAYED_SUMMARY_KEY)).to.include("Newly fetched ds.");
+      expect(byKey.get("ai_ds_minutes")).to.equal("original archived raw ds");
+    },
+  );
+
+  it(
+    "downloadUrl returns string data and rejects non-string " + "payloads",
+    async () => {
+      const axiosGetStub = sinon.stub(axios, "get");
+      axiosGetStub
+        .withArgs("http://example.com/ok")
+        .resolves({ data: "summary content" });
+      axiosGetStub
+        .withArgs("http://example.com/json")
+        .resolves({ data: { error: "not text" } });
+
+      const content = await summariesModule.downloadUrl(
+        "http://example.com/ok",
+      );
+      expect(content).to.equal("summary content");
+
+      let caughtError: unknown = null;
+      try {
+        await summariesModule.downloadUrl("http://example.com/json");
+      } catch (err) {
+        caughtError = err;
+      }
+      expect((caughtError as Error | null)?.message).to.include(
+        "Expected string response",
+      );
+    },
+  );
 });

@@ -120,18 +120,3 @@ function formatTodoItem(section: string): string {
 function formatDsSummaryBlock(section: string): string {
   return section.startsWith("• ") ? `**${section.slice(2).trim()}**` : section;
 }
-
-/**
- * Formats raw AI meeting minutes with speaker stats prepended.
- *
- * @returns null if the formatted minutes are empty.
- */
-export function formatAiMinutesSummary(
-  summary: string,
-  speakerStats: SpeakerStats,
-): string | null {
-  const minutes = formatMeetingMinutes(summary);
-  return minutes.length === 0
-    ? null
-    : formatSpeakerStats(speakerStats) + minutes;
-}

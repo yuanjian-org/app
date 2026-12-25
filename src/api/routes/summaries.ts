@@ -30,7 +30,9 @@ import {
 } from "../errors";
 import { checkPermissionForGroupHistory } from "./groups";
 import axios from "axios";
-import { formatAiMinutesSummary } from "./formatMeetingMinutes";
+import formatMeetingMinutes, {
+  formatSpeakerStats,
+} from "./formatMeetingMinutes";
 import { Op, Transaction } from "sequelize";
 import moment from "moment";
 import sequelize from "../database/sequelize";
@@ -277,7 +279,11 @@ export async function saveSummariesIfNotExist(
 }
 
 export async function downloadUrl(url: string): Promise<string> {
-  return (await axios.get<string>(url)).data;
+  const { data } = await axios.get<unknown>(url);
+  if (typeof data !== "string") {
+    throw new Error(`Expected string response from ${url}, got ${typeof data}`);
+  }
+  return data;
 }
 
 /**
@@ -285,16 +291,35 @@ export async function downloadUrl(url: string): Promise<string> {
  */
 export async function downloadSummaries(transaction?: Transaction) {
   console.log("downloadSummaries()...");
-  const limit = pLimit(DB_CONCURRENCY);
+  // Sequelize transactions share a single DB connection; avoid concurrent
+  // queries/savepoints when a caller supplies a shared transaction.
+  const limit = pLimit(transaction ? 1 : DB_CONCURRENCY);
+  const errors: unknown[] = [];
+
   for (const tmUserId of await getTmUserIds()) {
     const readyRecords = (await listRecords(tmUserId)).filter(
       // Only interested in meetings that are ready to download.
       (record) => record.state === 3 && Boolean(record.record_files?.length),
     );
-    await Promise.all(
+    const results = await Promise.allSettled(
       readyRecords.map((record) =>
         limit(() => processRecord(record, tmUserId, transaction)),
       ),
+    );
+    for (const result of results) {
+      if (result.status === "rejected") {
+        console.error(
+          `Failed to process meeting record for tmUserId ${tmUserId}:`,
+          result.reason,
+        );
+        errors.push(result.reason);
+      }
+    }
+  }
+
+  if (errors.length > 0) {
+    throw new Error(
+      `Failed to process ${errors.length} meeting record(s): ${errors[0]}`,
     );
   }
 }
@@ -417,7 +442,6 @@ async function processRecordFile({
   };
 
   const summariesToSave: SummaryDraft[] = [];
-  const handledKeys = new Set(existingKeys);
 
   // When the displayed summary is missing, prefetch raw ai_ds_minutes first
   // so we ignore recordings whose AI minutes are still generating or empty,
@@ -428,31 +452,45 @@ async function processRecordFile({
     if (!rawDsUrl) return;
 
     console.log(`Downloading ${logIds("ai_ds_minutes")}`);
-    const [rawDsMinutes, speakerStats] = await Promise.all([
-      downloadUrl(rawDsUrl),
-      getSpeakerStats(transcriptId, tmUserId),
-    ]);
-    const formatted = formatAiMinutesSummary(rawDsMinutes, speakerStats);
-    if (!formatted) {
+    const rawDsMinutes = await downloadUrl(rawDsUrl);
+    const minutes = formatMeetingMinutes(rawDsMinutes);
+    if (minutes.length === 0) {
       console.log(`Empty AI DS minutes summary for ${logIds("ai_ds_minutes")}`);
       return;
     }
 
-    summariesToSave.push({ key: DISPLAYED_SUMMARY_KEY, markdown: formatted });
+    const speakerStats = await getSpeakerStats(transcriptId, tmUserId);
+    summariesToSave.push({
+      key: DISPLAYED_SUMMARY_KEY,
+      markdown: formatSpeakerStats(speakerStats) + minutes,
+    });
     if (!existingKeys.has("ai_ds_minutes")) {
       summariesToSave.push({ key: "ai_ds_minutes", markdown: rawDsMinutes });
     }
-    handledKeys.add("ai_ds_minutes");
+    existingKeys.add("ai_ds_minutes");
   }
 
   // Download remaining missing raw Tencent exports using their API field names
-  // directly as summary keys.
+  // directly as summary keys. Catch per-export failures so the displayed
+  // summary and all succeeding exports are still persisted.
   for (const key of KEY2_FILE_ADDRESSES_KEYS) {
-    if (handledKeys.has(key)) continue;
+    if (existingKeys.has(key)) continue;
     const url = resolveTxtUrl(key);
     if (!url) continue;
     console.log(`Downloading ${logIds(key)}`);
-    summariesToSave.push({ key, markdown: await downloadUrl(url) });
+    try {
+      const markdown = await downloadUrl(url);
+      if (
+        key === "ai_ds_minutes" &&
+        formatMeetingMinutes(markdown).length === 0
+      ) {
+        console.log(`Empty AI DS minutes summary for ${logIds(key)}`);
+        continue;
+      }
+      summariesToSave.push({ key, markdown });
+    } catch (err) {
+      console.warn(`Failed to download ${logIds(key)}:`, err);
+    }
   }
 
   await saveSummariesIfNotExist(
