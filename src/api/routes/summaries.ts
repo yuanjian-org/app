@@ -242,15 +242,8 @@ export default router({
 // the Postgres connection pool.
 const DB_CONCURRENCY = 20;
 
-// Look back up to 120 days when backfilling existing transcripts that have a
-// real transcript saved but are missing `DISPLAYED_SUMMARY_KEY` (e.g. outside
-// the 7-day `listRecords` window).
-const BACKFILL_LOOKBACK_DAYS = 120;
-const SUBSTANTIAL_TRANSCRIPT_MIN_LENGTH = 100;
-
 export async function downloadSummaries() {
   const descs = await findMissingSummaries();
-  await backfillMissingDisplayedSummaries(descs);
   const limit = pLimit(DB_CONCURRENCY);
   await Promise.all(
     descs.map((desc) =>
@@ -394,13 +387,13 @@ export async function processRecord(
 
         await processRecordFile({
           groupId: history.groupId,
+          meetingRecordId: record.meeting_record_id,
           transcriptId,
           startedAt,
           endedAt,
           speakerStats,
           key2addrs,
           descs,
-          logPrefix: `record_id ${record.meeting_record_id} `,
         });
       }),
     ),
@@ -409,25 +402,26 @@ export async function processRecord(
 
 async function processRecordFile({
   groupId,
+  meetingRecordId,
   transcriptId,
   startedAt,
   endedAt,
   speakerStats,
   key2addrs,
   descs,
-  logPrefix,
 }: {
   groupId: string;
+  meetingRecordId: string;
   transcriptId: string;
   startedAt: number;
   endedAt: number;
   speakerStats: SpeakerStats;
   key2addrs: Key2FileAddresses;
   descs: SummaryDescriptor[];
-  logPrefix: string;
 }) {
   const logIds = (key: string) =>
-    `${logPrefix}transcript/record_file_id ${transcriptId} key ${key}`;
+    `record_id ${meetingRecordId} transcript/record_file_id ` +
+    `${transcriptId} key ${key}`;
 
   // @returns null if no valid addresses are found.
   const newDesc = (addrs: FileAddresses, key: string) => {
@@ -481,87 +475,4 @@ async function processRecordFile({
       descs.push(siblingDesc);
     }
   }
-}
-
-/**
- * Recovers missing `DISPLAYED_SUMMARY_KEY` summaries (and any missing raw
- * sibling files) for existing transcripts that already have a substantial
- * transcript saved, querying Tencent Meeting directly by `record_file_id` so
- * recordings older than the 7-day `listRecords()` window can also be restored.
- */
-export async function backfillMissingDisplayedSummaries(
-  descs: SummaryDescriptor[],
-  transaction?: Transaction,
-) {
-  const cutoff = new Date(Date.now() - BACKFILL_LOOKBACK_DAYS * 86400000);
-  const transcripts = await db.Transcript.findAll({
-    where: {
-      startedAt: { [Op.gte]: cutoff },
-      [Op.and]: [
-        sequelize.literal(
-          `NOT EXISTS (` +
-            `SELECT 1 FROM "Summaries" s ` +
-            `WHERE s."transcriptId" = "Transcript"."id" ` +
-            `AND s."key" = ${sequelize.escape(DISPLAYED_SUMMARY_KEY)}` +
-            `)`,
-        ),
-        sequelize.literal(
-          `EXISTS (` +
-            `SELECT 1 FROM "Summaries" s ` +
-            `WHERE s."transcriptId" = "Transcript"."id" ` +
-            `AND s."key" IN ('ai_meeting_transcripts', 'meeting_summary') ` +
-            `AND length(s."markdown") > ${SUBSTANTIAL_TRANSCRIPT_MIN_LENGTH}` +
-            `)`,
-        ),
-      ],
-    },
-    attributes: ["id", "groupId", "startedAt", "endedAt"],
-    transaction,
-  });
-
-  if (transcripts.length === 0) {
-    return;
-  }
-
-  const tmUserIds = await getTmUserIds();
-  if (tmUserIds.length === 0) {
-    return;
-  }
-
-  console.log(
-    `Backfilling ${transcripts.length} transcript(s) missing summaries...`,
-  );
-
-  const limit = pLimit(DB_CONCURRENCY);
-  await Promise.all(
-    transcripts.map((t) =>
-      limit(async () => {
-        for (const tmUserId of tmUserIds) {
-          let key2addrs: Key2FileAddresses;
-          try {
-            key2addrs = await getKey2FileAddresses(t.id, tmUserId);
-          } catch {
-            continue;
-          }
-
-          const speakerStats = await getSpeakerStats(t.id, tmUserId);
-          await processRecordFile({
-            groupId: t.groupId,
-            transcriptId: t.id,
-            startedAt: new Date(t.startedAt).getTime(),
-            endedAt: new Date(t.endedAt).getTime(),
-            speakerStats,
-            key2addrs,
-            descs,
-            logPrefix: "backfill ",
-          });
-          return;
-        }
-
-        console.log(
-          `Backfill: transcript ${t.id} not accessible under any tmUserId.`,
-        );
-      }),
-    ),
-  );
 }

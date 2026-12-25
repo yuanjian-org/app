@@ -7,15 +7,6 @@ const AI_DISCLAIMER_PATTERNS = [
 
 const EMPTY_SECTION_PLACEHOLDERS = ["暂无会议待办", "暂无会议摘要"];
 
-export const SPEAKER_STATS_PREFIX =
-  /^\s*\*?发言时长(?:统计)?(?:[（(]分钟[)）])?\*?\s*[：:][^\r\n]*(?:\r?\n|$)/;
-
-const LEGACY_SPEAKER_STATS_LINE =
-  /^\*?发言时长(?:统计)?[（(]分钟[)）]\*?\s*[：:]\s*([^\r\n]*)(\r?\n|$)/m;
-
-const SPEAKER_ENTRY_PATTERN = /^(.+)[：:]\s*(\d+(?:\.\d+)?)\s*$/;
-
-const RAW_MINUTES_HEADER = /^(?:会议摘要|会议待办)(?:\r?\n|$)/;
 const TODO_BULLET_PREFIX = /^[·*-]\s/;
 const GENERIC_AI_DISCLAIMER = /(?:AI\s*生成|仅供参考)/;
 
@@ -44,7 +35,11 @@ function computeSpeakerPercentages(durations: number[]): number[] {
   return percentages;
 }
 
-function formatSpeakerStatsLine(stats: SpeakerStats): string {
+/**
+ * Formats speaker durations as integer percentages sorted descending.
+ * Returns an empty string when there are no speakers or total duration is 0.
+ */
+export function formatSpeakerStats(stats: SpeakerStats): string {
   const valid = stats.filter(
     (s) => Number.isFinite(s.totalTime) && s.totalTime >= 0,
   );
@@ -60,86 +55,8 @@ function formatSpeakerStatsLine(stats: SpeakerStats): string {
 
   return (
     "发言时长：" +
-    sorted.map((s, i) => `${s.speakerName}：${percentages[i]}%`).join("，")
-  );
-}
-
-/**
- * Formats speaker durations as integer percentages sorted descending.
- * Returns an empty string when there are no speakers or total duration is 0.
- */
-export function formatSpeakerStats(stats: SpeakerStats): string {
-  const line = formatSpeakerStatsLine(stats);
-  return line ? `${line}\n` : "";
-}
-
-function parseSpeakerEntries(
-  entriesText: string,
-  separator: string,
-): SpeakerStats | null {
-  const parts = entriesText.split(separator);
-  const stats: SpeakerStats = [];
-  let buffer = "";
-
-  for (const part of parts) {
-    buffer = buffer ? `${buffer}${separator}${part}` : part;
-    const match = buffer.trim().match(SPEAKER_ENTRY_PATTERN);
-    if (match) {
-      const speakerName = match[1].trim();
-      const totalTime = Number(match[2]);
-      if (!speakerName || !Number.isFinite(totalTime)) {
-        return null;
-      }
-      stats.push({ speakerName, totalTime });
-      buffer = "";
-    }
-  }
-
-  return buffer.trim().length === 0 ? stats : null;
-}
-
-function parseLegacySpeakerStats(entriesText: string): SpeakerStats | null {
-  const trimmed = entriesText.trim();
-  if (trimmed.length === 0) {
-    return [];
-  }
-
-  if (trimmed.includes("，")) {
-    return parseSpeakerEntries(trimmed, "，");
-  }
-
-  if (trimmed.includes(",")) {
-    const byAsciiComma = trimmed.split(",");
-    if (byAsciiComma.every((part) => SPEAKER_ENTRY_PATTERN.test(part.trim()))) {
-      return parseSpeakerEntries(trimmed, ",");
-    }
-  }
-
-  return parseSpeakerEntries(trimmed, "，");
-}
-
-/**
- * Converts a legacy minute-based `发言时长（分钟)` line in `markdown` into
- * percentage format derived from the proportions of existing durations.
- */
-export function convertSpeakerStatsToPercentages(markdown: string): string {
-  const match = markdown.match(LEGACY_SPEAKER_STATS_LINE);
-  if (!match || match.index === undefined) {
-    return markdown;
-  }
-
-  const parsed = parseLegacySpeakerStats(match[1]);
-  if (parsed === null) {
-    return markdown;
-  }
-
-  const formattedLine = formatSpeakerStatsLine(parsed);
-  const replacement = formattedLine ? `${formattedLine}${match[2]}` : "";
-
-  return (
-    markdown.slice(0, match.index) +
-    replacement +
-    markdown.slice(match.index + match[0].length)
+    sorted.map((s, i) => `${s.speakerName}：${percentages[i]}%`).join("，") +
+    "\n"
   );
 }
 
@@ -147,10 +64,6 @@ function isStandaloneTodoDisclaimer(section: string): boolean {
   return (
     !TODO_BULLET_PREFIX.test(section) && GENERIC_AI_DISCLAIMER.test(section)
   );
-}
-
-export function isRawMeetingMinutes(text: string): boolean {
-  return RAW_MINUTES_HEADER.test(text.trimStart());
 }
 
 /**
