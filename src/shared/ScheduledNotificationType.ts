@@ -12,6 +12,6 @@ export const zScheduledNotificationType = z.enum([
   // Time.
   "ShudongDailyDigest",
 ]);
-export type ScheduledNotificationType = z.TypeOf<
+export type ScheduledNotificationType = z.infer<
   typeof zScheduledNotificationType
 >;

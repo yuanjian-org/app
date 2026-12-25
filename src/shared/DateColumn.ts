@@ -17,4 +17,4 @@ export const zDateColumn = z.preprocess(
 
 export const zOptionalDateColumn = zDateColumn.optional();
 export const zNullableDateColumn = zDateColumn.nullable();
-export type DateColumn = z.TypeOf<typeof zDateColumn>;
+export type DateColumn = z.infer<typeof zDateColumn>;

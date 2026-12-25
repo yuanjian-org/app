@@ -12,7 +12,7 @@ export const zSummary = z.object({
   deletedLength: z.number(),
 });
 
-export type Summary = z.TypeOf<typeof zSummary>;
+export type Summary = z.infer<typeof zSummary>;
 
 export const maxDeletionRatio = 0.2;
 

@@ -4,7 +4,7 @@ import { zMinUser } from "./User";
 import { zOrg } from "./Org";
 
 export const zProjectStatus = z.enum(["草稿", "招募中", "已结束"]);
-export type ProjectStatus = z.TypeOf<typeof zProjectStatus>;
+export type ProjectStatus = z.infer<typeof zProjectStatus>;
 
 export const ProjectStatusDescriptions: Record<ProjectStatus, string> = {
   草稿: "项目还在编辑中，不对外可见",
@@ -17,7 +17,7 @@ export const ProjectStatusDescriptions: Record<ProjectStatus, string> = {
  * 未列出: Only accessible via direct link, hidden from lists.
  */
 export const zProjectVisibility = z.enum(["公开", "未列出"]);
-export type ProjectVisibility = z.TypeOf<typeof zProjectVisibility>;
+export type ProjectVisibility = z.infer<typeof zProjectVisibility>;
 
 export const ProjectVisibilityDescriptions: Record<ProjectVisibility, string> =
   {
@@ -35,11 +35,11 @@ export const zProject = z.object({
   profile: zProjectProfile.nullable(),
 });
 
-export type Project = z.TypeOf<typeof zProject>;
+export type Project = z.infer<typeof zProject>;
 
 export const zProjectWithAssociation = zProject.extend({
   owner: zMinUser,
   org: zOrg.pick({ id: true, name: true }).nullable(),
 });
 
-export type ProjectWithAssociation = z.TypeOf<typeof zProjectWithAssociation>;
+export type ProjectWithAssociation = z.infer<typeof zProjectWithAssociation>;

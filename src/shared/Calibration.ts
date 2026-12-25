@@ -11,4 +11,4 @@ export const zCalibration = z.object({
   createdAt: zOptionalDateColumn,
   manager: zMinUser.nullable(),
 });
-export type Calibration = z.TypeOf<typeof zCalibration>;
+export type Calibration = z.infer<typeof zCalibration>;

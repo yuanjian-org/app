@@ -7,7 +7,7 @@ export const zMentorPreference = z.object({
   不参加就业辅导: z.boolean().optional(),
   学生特质: zTraitsPreference.optional(),
 });
-export type MentorPreference = z.TypeOf<typeof zMentorPreference>;
+export type MentorPreference = z.infer<typeof zMentorPreference>;
 
 export const defaultMentorCapacity = 2;
 
@@ -20,7 +20,7 @@ export const zInterviewerPreference = z.object({
     })
     .optional(),
 });
-export type InterviewerPreference = z.TypeOf<typeof zInterviewerPreference>;
+export type InterviewerPreference = z.infer<typeof zInterviewerPreference>;
 
 /**
  * The order of the types dictates the order of display in the preferences page.
@@ -59,7 +59,7 @@ export const zShudongSubscribeAll = z.enum([
   "no",
   "default",
 ]);
-export type ShudongSubscribeAll = z.TypeOf<typeof zShudongSubscribeAll>;
+export type ShudongSubscribeAll = z.infer<typeof zShudongSubscribeAll>;
 
 /**
  * Delivery frequency for Shudong notifications:
@@ -69,7 +69,7 @@ export type ShudongSubscribeAll = z.TypeOf<typeof zShudongSubscribeAll>;
  *   thread responses) into a single daily digest at 20:00 Beijing Time.
  */
 export const zShudongNotificationFrequency = z.enum(["immediate", "daily"]);
-export type ShudongNotificationFrequency = z.TypeOf<
+export type ShudongNotificationFrequency = z.infer<
   typeof zShudongNotificationFrequency
 >;
 
@@ -82,4 +82,4 @@ export const zUserPreference = z.object({
   shudongSubscribeAll: zShudongSubscribeAll.optional(),
   shudongNotificationFrequency: zShudongNotificationFrequency.optional(),
 });
-export type UserPreference = z.TypeOf<typeof zUserPreference>;
+export type UserPreference = z.infer<typeof zUserPreference>;

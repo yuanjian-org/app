@@ -12,7 +12,7 @@ export const Latitudes = ["个人成长", "事业发展", "社会责任"] as con
 
 export const zLatitude = z.enum(Latitudes);
 
-export type Latitude = z.TypeOf<typeof zLatitude>;
+export type Latitude = z.infer<typeof zLatitude>;
 
 export const zLandmark = z.object({
   名称: z.string(),
@@ -24,11 +24,11 @@ export const zLandmark = z.object({
   工具箱: z.string().optional(),
 });
 
-export type Landmark = z.TypeOf<typeof zLandmark>;
+export type Landmark = z.infer<typeof zLandmark>;
 
 export const zLandmarkScore = z.number().int().min(1).max(MAX_LANDMARK_SCORE);
 
-export type LandmarkScore = z.TypeOf<typeof zLandmarkScore>;
+export type LandmarkScore = z.infer<typeof zLandmarkScore>;
 
 export const zLandmarkAssessment = z.object({
   createdAt: zOptionalDateColumn,
@@ -37,4 +37,4 @@ export const zLandmarkAssessment = z.object({
   assessor: zMinUser.nullable(),
 });
 
-export type LandmarkAssessment = z.TypeOf<typeof zLandmarkAssessment>;
+export type LandmarkAssessment = z.infer<typeof zLandmarkAssessment>;

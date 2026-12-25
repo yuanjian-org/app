@@ -7,4 +7,4 @@ export const zGlobalConfig = z.object({
   // Controls whether notifications for the Shudong feature are enabled.
   enableShudongNotifications: z.boolean().optional(),
 });
-export type GlobalConfig = z.TypeOf<typeof zGlobalConfig>;
+export type GlobalConfig = z.infer<typeof zGlobalConfig>;

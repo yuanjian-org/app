@@ -9,4 +9,4 @@ export const zKudos = z.object({
   text: z.string().nullable(),
   createdAt: zOptionalDateColumn,
 });
-export type Kudos = z.TypeOf<typeof zKudos>;
+export type Kudos = z.infer<typeof zKudos>;

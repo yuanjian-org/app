@@ -29,7 +29,7 @@ export const zTraits = z.object({
 
   其他: z.string().optional(),
 });
-export type Traits = z.TypeOf<typeof zTraits>;
+export type Traits = z.infer<typeof zTraits>;
 
 export const zTraitsPreference = zTraits.merge(
   z.object({
@@ -37,7 +37,7 @@ export const zTraitsPreference = zTraits.merge(
     低年级vs高年级: zNum,
   }),
 );
-export type TraitsPreference = z.TypeOf<typeof zTraitsPreference>;
+export type TraitsPreference = z.infer<typeof zTraitsPreference>;
 
 export const maxTraitAbsValue = 2;
 export const hardTraitPrefAbsValue = 1000;

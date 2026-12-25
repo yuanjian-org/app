@@ -7,7 +7,7 @@ export const zMentorSelection = z.object({
   reason: z.string(),
   order: z.number(),
 });
-export type MentorSelection = z.TypeOf<typeof zMentorSelection>;
+export type MentorSelection = z.infer<typeof zMentorSelection>;
 
 export const zMentorSelectionBatch = z.object({
   id: z.string(),
@@ -15,4 +15,4 @@ export const zMentorSelectionBatch = z.object({
   selections: z.array(zMentorSelection),
   finalizedAt: zDateColumn.nullable(),
 });
-export type MentorSelectionBatch = z.TypeOf<typeof zMentorSelectionBatch>;
+export type MentorSelectionBatch = z.infer<typeof zMentorSelectionBatch>;

@@ -20,7 +20,7 @@ export const zMenteeMatchFeedback = z.object({
     }),
   ),
 });
-export type MenteeMatchFeedback = z.TypeOf<typeof zMenteeMatchFeedback>;
+export type MenteeMatchFeedback = z.infer<typeof zMenteeMatchFeedback>;
 
 export const mentorMatchFeedbackChoices = [
   "Prefer",
@@ -28,7 +28,7 @@ export const mentorMatchFeedbackChoices = [
   "Neutral",
 ] as const;
 export const zMentorMatchFeedbackChoice = z.enum(mentorMatchFeedbackChoices);
-export type MentorMatchFeedbackChoice = z.TypeOf<
+export type MentorMatchFeedbackChoice = z.infer<
   typeof zMentorMatchFeedbackChoice
 >;
 
@@ -45,18 +45,18 @@ export const zMentorMatchFeedback = z.object({
     }),
   ),
 });
-export type MentorMatchFeedback = z.TypeOf<typeof zMentorMatchFeedback>;
+export type MentorMatchFeedback = z.infer<typeof zMentorMatchFeedback>;
 
 export const zMatchFeedback = z.discriminatedUnion("type", [
   zMenteeMatchFeedback,
   zMentorMatchFeedback,
 ]);
-export type MatchFeedback = z.TypeOf<typeof zMatchFeedback>;
+export type MatchFeedback = z.infer<typeof zMatchFeedback>;
 
 export const zMatchFeedbackAndCreatedAt = z.object({
   feedback: zMatchFeedback,
   createdAt: zDateColumn,
 });
-export type MatchFeedbackAndCreatedAt = z.TypeOf<
+export type MatchFeedbackAndCreatedAt = z.infer<
   typeof zMatchFeedbackAndCreatedAt
 >;
