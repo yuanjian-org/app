@@ -184,7 +184,6 @@ describe("summaries", () => {
       expect(result).to.have.lengthOf(1);
       expect(result[0].transcriptId).to.equal(transcript.id);
       expect(result[0].key).to.equal(DISPLAYED_SUMMARY_KEY);
-      expect(DISPLAYED_SUMMARY_KEY).to.equal("displayed");
       expect(result[0].markdown).to.equal(summaryMarkdown);
     });
 
