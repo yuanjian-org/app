@@ -1,16 +1,9 @@
-import invariant from "shared/invariant";
-import {
-  DISPLAYED_SUMMARY_KEY,
-  DUMMY_SUMMARY_KEY,
-  Summary,
-} from "shared/Summary";
+import { DISPLAYED_SUMMARY_KEY, Summary } from "shared/Summary";
 
 export const SUMMARY_SWITCHER_HOLD_KEY = "Alt";
 
 export function isArchivedSummaryKey(key: string | null | undefined): boolean {
-  return Boolean(
-    key && key !== DISPLAYED_SUMMARY_KEY && key !== DUMMY_SUMMARY_KEY,
-  );
+  return Boolean(key && key !== DISPLAYED_SUMMARY_KEY);
 }
 
 export function shouldActivateSummarySwitcherKey(
@@ -41,19 +34,14 @@ export function selectDisplayedSummary(
   archivedSummaries: Summary[] | undefined,
   requestedKey: string,
   isUserAdmin: boolean,
-): { availableSummaries: Summary[] | null; summary: Summary | null } {
+): Summary | null {
   if (!summaries) {
-    return { availableSummaries: null, summary: null };
+    return null;
   }
-  // Every transcript should have at least one summary
-  invariant(summaries.length, "No summaries");
-  const availableSummaries =
-    isUserAdmin && archivedSummaries
-      ? [...summaries, ...archivedSummaries]
-      : summaries;
-  if (!isUserAdmin || !requestedKey) {
-    return { availableSummaries, summary: availableSummaries[0] };
+  const displayed = summaries[0] ?? null;
+  if (!isUserAdmin || !isArchivedSummaryKey(requestedKey)) {
+    return displayed;
   }
-  const match = availableSummaries.find((s) => s.key === requestedKey);
-  return { availableSummaries, summary: match ?? availableSummaries[0] };
+  const match = archivedSummaries?.find((s) => s.key === requestedKey);
+  return match ?? displayed;
 }
