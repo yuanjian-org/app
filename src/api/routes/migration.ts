@@ -1,7 +1,9 @@
+import moment from "moment";
 import { Op } from "sequelize";
 import { Sequelize } from "sequelize-typescript";
 import { isExamAboutToExpire } from "../../shared/exams";
-import { AutoTaskId, autoTasks, zAutoTaskId } from "../../shared/Task";
+import { AutoTaskId } from "../../shared/Task";
+import { UserState } from "../../shared/UserState";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
 import meetingSequelize from "../database/meetingSequelize";
@@ -72,6 +74,13 @@ type SingleRestoreOutcome =
 
 let activeAiMinutesRestore: Promise<RestoreAiMinutesResult | null> | null =
   null;
+
+type ExamAutoTaskStateKey = keyof Pick<UserState, "commsExam" | "handbookExam">;
+
+const AUTO_TASK_EXAM_FIELD: Record<AutoTaskId, ExamAutoTaskStateKey> = {
+  "study-comms": "commsExam",
+  "study-handbook": "handbookExam",
+};
 
 export default router({
   // TODO: Should we require an Admin auth token separate from integration
@@ -525,16 +534,16 @@ async function renameDisplayedSummaryKey() {
 }
 
 /**
- * Marks pending exam deadline auto tasks (`study-comms`, `study-handbook`,
- * `study-interview`) as complete when the assignee's `user.state` shows the
- * corresponding exam was passed recently (neither expired nor about to expire).
+ * Marks pending exam deadline auto tasks (`study-comms`, `study-handbook`) as
+ * complete when the assignee's `user.state` shows the corresponding exam was
+ * passed recently (neither expired nor about to expire).
  */
 export async function completePassedExamAutoTasks() {
   if (!(await hasTables(["Tasks", "users"]))) {
     return;
   }
 
-  const autoTaskIds = [...zAutoTaskId.options];
+  const autoTaskIds = Object.keys(AUTO_TASK_EXAM_FIELD) as AutoTaskId[];
 
   await sequelize.transaction(async (transaction) => {
     const pendingTasks = await db.Task.findAll({
@@ -556,8 +565,16 @@ export async function completePassedExamAutoTasks() {
 
     const taskIdsToComplete: number[] = [];
     for (const task of pendingTasks) {
-      const { exam } = autoTasks[task.autoTaskId as AutoTaskId];
-      if (!isExamAboutToExpire(task.assignee.state?.[exam])) {
+      if (!task.autoTaskId || !(task.autoTaskId in AUTO_TASK_EXAM_FIELD)) {
+        continue;
+      }
+      const examField = AUTO_TASK_EXAM_FIELD[task.autoTaskId as AutoTaskId];
+      const examPassedAt = task.assignee.state?.[examField];
+      if (
+        examPassedAt &&
+        moment(examPassedAt).isValid() &&
+        !isExamAboutToExpire(examPassedAt)
+      ) {
         taskIdsToComplete.push(task.id);
       }
     }

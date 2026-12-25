@@ -313,13 +313,11 @@ export default router({
  * are no longer needed (exam passed, user out of scope, or exams disabled).
  * - study-comms: mentors of ongoing mentorships and active interviewers
  * - study-handbook: mentors of ongoing relational mentorships
- * - study-interview: active interviewers
  */
 export async function createAutoTasks(transaction: Transaction) {
   const scope: Record<AutoTaskId, Set<string>> = {
     "study-comms": new Set(),
     "study-handbook": new Set(),
-    "study-interview": new Set(),
   };
   const states = new Map<string, UserState | null>();
 
@@ -340,7 +338,6 @@ export async function createAutoTasks(transaction: Transaction) {
       for (const u of await findActiveInterviewers(transaction)) {
         states.set(u.id, u.state);
         scope["study-comms"].add(u.id);
-        scope["study-interview"].add(u.id);
       }
     }
   }

@@ -70,37 +70,20 @@ describe("exam webhook", () => {
       void expect(updatedTask?.done).to.be.true;
     });
 
-    it(
-      "should update user state and mark study-interview task as done " +
-        "when menteeInterviewerExam passes",
-      async () => {
-        const interviewTask = await db.Task.create(
-          {
-            assigneeId: userId,
-            autoTaskId: "study-interview",
-            done: false,
-          },
-          { transaction },
-        );
-        const formEntry = {
-          x_field_1: encodeXField(whiteLabel, "tester", userId),
-          exam_score: 110,
-        };
+    it("should not close auto tasks for the interviewer exam", async () => {
+      const formEntry = {
+        x_field_1: encodeXField(whiteLabel, "tester", userId),
+        exam_score: 110,
+      };
 
-        await submitExam(formEntry, "menteeInterviewerExam", 110, transaction);
+      await submitExam(formEntry, "menteeInterviewerExam", 110, transaction);
 
-        const updatedUser = await db.User.findByPk(userId, { transaction });
-        expect(updatedUser?.state?.menteeInterviewerExam).to.be.a("string");
+      const updatedUser = await db.User.findByPk(userId, { transaction });
+      expect(updatedUser?.state?.menteeInterviewerExam).to.be.a("string");
 
-        const updatedTask = await db.Task.findByPk(interviewTask.id, {
-          transaction,
-        });
-        void expect(updatedTask?.done).to.be.true;
-
-        // The unrelated study-comms task must stay open.
-        const commsTask = await db.Task.findByPk(taskId, { transaction });
-        void expect(commsTask?.done).to.be.false;
-      },
-    );
+      // The study-comms task must stay open.
+      const commsTask = await db.Task.findByPk(taskId, { transaction });
+      void expect(commsTask?.done).to.be.false;
+    });
   });
 });

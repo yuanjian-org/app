@@ -260,7 +260,7 @@ describe("Tasks Route Impl", () => {
       await mkMentorship(passed, false);
       await mkTask(passed, "study-comms");
       const outOfScope = await mkUser();
-      await mkTask(outOfScope, "study-interview");
+      await mkTask(outOfScope, "study-comms");
 
       // Still needed.
       const expiringMentor = await mkUser({ state: exams(expiring) });
@@ -332,17 +332,11 @@ describe("Tasks Route Impl", () => {
       sinon.stub(features, "interviews").value(true);
       await createAutoTasks(transaction);
 
-      const commsAndInterview = ["study-comms", "study-interview"];
-      expect(await openTasks(ir.pendingMentee)).to.deep.equal(
-        commsAndInterview,
-      );
-      expect(await openTasks(ir.pendingMentor)).to.deep.equal(
-        commsAndInterview,
-      );
+      expect(await openTasks(ir.pendingMentee)).to.deep.equal(["study-comms"]);
+      expect(await openTasks(ir.pendingMentor)).to.deep.equal(["study-comms"]);
       expect(await openTasks(ir.dualRole)).to.deep.equal([
         "study-comms",
         "study-handbook",
-        "study-interview",
       ]);
       for (const id of [
         ir.passed,

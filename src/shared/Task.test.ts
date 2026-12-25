@@ -24,8 +24,6 @@ describe("getTaskMarkdown", () => {
     expect(md("study-comms")).to.include("相关的学生资料或面试信息");
     expect(md("study-handbook")).to.include(`${baseUrl}/study/handbook`);
     expect(md("study-handbook")).to.include("相关的学生资料。");
-    expect(md("study-interview")).to.include(`${baseUrl}/study/interview`);
-    expect(md("study-interview")).to.include("相关的面试信息");
   });
 
   it("treats invalid pass dates as never passed", () => {
@@ -40,8 +38,8 @@ describe("getTaskMarkdown", () => {
       toFake: ["Date"],
     });
     try {
-      const state = { menteeInterviewerExam: "2026-01-15T12:00:00+08:00" };
-      expect(md("study-interview", state)).to.include(
+      const state = { commsExam: "2026-01-15T12:00:00+08:00" };
+      expect(md("study-comms", state)).to.include(
         "**将于北京时间2026年10月1日过期**",
       );
     } finally {
@@ -50,10 +48,10 @@ describe("getTaskMarkdown", () => {
   });
 
   it("returns generic text when done or state is unloaded", () => {
-    const generic = `请完成[面试官自学与评测](${baseUrl}/study/interview)。`;
-    expect(md("study-interview", {}, true)).to.equal(generic);
+    const generic = `请完成[《社会导师手册》自学与评测](${baseUrl}/study/handbook)。`;
+    expect(md("study-handbook", {}, true)).to.equal(generic);
     expect(
-      getTaskMarkdown(makeAutoTask("study-interview"), undefined, baseUrl),
+      getTaskMarkdown(makeAutoTask("study-handbook"), undefined, baseUrl),
     ).to.equal(generic);
   });
 });

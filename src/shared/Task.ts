@@ -10,11 +10,7 @@ import {
 import { UserState } from "./UserState";
 import invariant from "./invariant";
 
-export const zAutoTaskId = z.enum([
-  "study-comms",
-  "study-handbook",
-  "study-interview",
-]);
+export const zAutoTaskId = z.enum(["study-comms", "study-handbook"]);
 export type AutoTaskId = z.infer<typeof zAutoTaskId>;
 
 /**
@@ -37,18 +33,11 @@ export const autoTasks: Record<
     title: "《社会导师手册》自学与评测",
     resource: "学生资料",
   },
-  "study-interview": {
-    exam: "menteeInterviewerExam",
-    path: "/study/interview",
-    title: "面试官自学与评测",
-    resource: "面试信息",
-  },
 };
 
-export function examToAutoTaskId(exam: ExamStateKey): AutoTaskId {
-  const id = zAutoTaskId.options.find((id) => autoTasks[id].exam === exam);
-  invariant(id, `no auto task for exam ${exam}`);
-  return id;
+/** @returns undefined if no auto task reminds users of the exam. */
+export function examToAutoTaskId(exam: ExamStateKey): AutoTaskId | undefined {
+  return zAutoTaskId.options.find((id) => autoTasks[id].exam === exam);
 }
 
 /**

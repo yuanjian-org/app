@@ -40,10 +40,12 @@ export default async function submit(
 
   // Update task state
   const autoTaskId = examToAutoTaskId(exam);
-  await db.Task.update(
-    {
-      done: true,
-    },
-    { where: { assigneeId: userId, autoTaskId }, transaction },
-  );
+  if (autoTaskId) {
+    await db.Task.update(
+      {
+        done: true,
+      },
+      { where: { assigneeId: userId, autoTaskId }, transaction },
+    );
+  }
 }

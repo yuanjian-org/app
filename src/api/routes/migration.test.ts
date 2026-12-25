@@ -254,11 +254,7 @@ describe("migration.ts", () => {
           email: `migration-exam-recent-${recentUserId}@test.com`,
           name: "Recent Exam User",
           roles: ["Mentor"],
-          state: {
-            commsExam: twoDaysAgo,
-            handbookExam: twoDaysAgo,
-            menteeInterviewerExam: twoDaysAgo,
-          },
+          state: { commsExam: twoDaysAgo, handbookExam: twoDaysAgo },
         },
         {
           id: mixedUserId,
@@ -272,11 +268,7 @@ describe("migration.ts", () => {
           email: `migration-exam-expiring-${expiringUserId}@test.com`,
           name: "Expiring Exam User",
           roles: ["Mentor"],
-          state: {
-            commsExam: aboutToExpire,
-            handbookExam: expired,
-            menteeInterviewerExam: aboutToExpire,
-          },
+          state: { commsExam: aboutToExpire, handbookExam: expired },
         },
         {
           id: noStateUserId,
@@ -303,11 +295,6 @@ describe("migration.ts", () => {
         autoTaskId: "study-handbook" as AutoTaskId,
         done: false,
       });
-      const recentInterview = await db.Task.create({
-        assigneeId: recentUserId,
-        autoTaskId: "study-interview" as AutoTaskId,
-        done: false,
-      });
       const recentManual = await db.Task.create({
         assigneeId: recentUserId,
         creatorId: creatorUserId,
@@ -329,11 +316,6 @@ describe("migration.ts", () => {
         autoTaskId: "study-comms" as AutoTaskId,
         done: false,
       });
-      const expiringInterview = await db.Task.create({
-        assigneeId: expiringUserId,
-        autoTaskId: "study-interview" as AutoTaskId,
-        done: false,
-      });
       const alreadyDoneExpired = await db.Task.create({
         assigneeId: expiringUserId,
         autoTaskId: "study-handbook" as AutoTaskId,
@@ -348,12 +330,10 @@ describe("migration.ts", () => {
       const taskIds = [
         recentComms.id,
         recentHandbook.id,
-        recentInterview.id,
         recentManual.id,
         mixedComms.id,
         mixedHandbook.id,
         expiringComms.id,
-        expiringInterview.id,
         alreadyDoneExpired.id,
         noStateComms.id,
       ];
@@ -369,14 +349,12 @@ describe("migration.ts", () => {
 
         void expect(await reloadDone(recentComms.id)).to.be.true;
         void expect(await reloadDone(recentHandbook.id)).to.be.true;
-        void expect(await reloadDone(recentInterview.id)).to.be.true;
         void expect(await reloadDone(mixedComms.id)).to.be.true;
         void expect(await reloadDone(alreadyDoneExpired.id)).to.be.true;
 
         void expect(await reloadDone(recentManual.id)).to.be.false;
         void expect(await reloadDone(mixedHandbook.id)).to.be.false;
         void expect(await reloadDone(expiringComms.id)).to.be.false;
-        void expect(await reloadDone(expiringInterview.id)).to.be.false;
         void expect(await reloadDone(noStateComms.id)).to.be.false;
       } finally {
         clock.restore();
