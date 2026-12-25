@@ -21,7 +21,7 @@ describe("getTaskMarkdown", () => {
 
   it("links each auto task to its study page and resource", () => {
     expect(md("study-comms")).to.include(`${baseUrl}/study/comms`);
-    expect(md("study-comms")).to.include("相关的学生资料或面试信息");
+    expect(md("study-comms")).to.include("相关的学生资料。");
     expect(md("study-handbook")).to.include(`${baseUrl}/study/handbook`);
     expect(md("study-handbook")).to.include("相关的学生资料。");
   });

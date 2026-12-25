@@ -25,7 +25,7 @@ export const autoTasks: Record<
     exam: "commsExam",
     path: "/study/comms",
     title: "《学生通讯原则》自学与评测",
-    resource: "学生资料或面试信息",
+    resource: "学生资料",
   },
   "study-handbook": {
     exam: "handbookExam",

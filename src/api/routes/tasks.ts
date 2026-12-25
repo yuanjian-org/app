@@ -28,7 +28,6 @@ import { features } from "../../shared/Features";
 import { UserState } from "../../shared/UserState";
 import { scheduleNotificationBeforeSavingData } from "./scheduledNotifications";
 import { whereMentorshipIsOngoing } from "./mentorships";
-import { isCandidatePending, mentorInterviewActiveDays } from "./interviews";
 import { isPermittedtoAccessMentee, isPermittedtoAccessMentor } from "./users";
 import { isPermitted } from "../../shared/Role";
 import User from "../../shared/User";
@@ -309,9 +308,10 @@ export default router({
 });
 
 /**
- * Opens exam auto tasks for users who need them, and closes pending ones that
- * are no longer needed (exam passed, user out of scope, or exams disabled).
- * - study-comms: mentors of ongoing mentorships and active interviewers
+ * Opens exam auto tasks for mentors who need them, and closes pending ones
+ * that are no longer needed (exam passed, user out of scope, or exams
+ * disabled).
+ * - study-comms: mentors of ongoing mentorships
  * - study-handbook: mentors of ongoing relational mentorships
  */
 export async function createAutoTasks(transaction: Transaction) {
@@ -332,13 +332,6 @@ export async function createAutoTasks(transaction: Transaction) {
       states.set(mentor.id, mentor.state);
       scope["study-comms"].add(mentor.id);
       if (!transactional) scope["study-handbook"].add(mentor.id);
-    }
-
-    if (features.interviews) {
-      for (const u of await findActiveInterviewers(transaction)) {
-        states.set(u.id, u.state);
-        scope["study-comms"].add(u.id);
-      }
     }
   }
 
@@ -368,49 +361,6 @@ export async function createAutoTasks(transaction: Transaction) {
       await createAutoTask(id, autoTaskId, transaction);
     }
   }
-}
-
-async function findActiveInterviewers(transaction: Transaction) {
-  const interviews = await db.Interview.findAll({
-    // Pre-filter in SQL; isCandidatePending() below has the final say.
-    where: {
-      [Op.or]: [
-        { type: "MenteeInterview", "$interviewee.menteeStatus$": null },
-        {
-          type: "MentorInterview",
-          createdAt: {
-            [Op.gt]: moment()
-              .subtract(mentorInterviewActiveDays, "days")
-              .toDate(),
-          },
-        },
-      ],
-    },
-    attributes: ["id", "type", "createdAt"],
-    include: [
-      {
-        association: "interviewee",
-        attributes: ["roles", "menteeStatus", "volunteerApplication"],
-        required: true,
-      },
-      {
-        association: "feedbacks",
-        attributes: ["id"],
-        include: [
-          {
-            association: "interviewer",
-            attributes: ["id", "state"],
-            required: true,
-          },
-        ],
-      },
-    ],
-    transaction,
-  });
-
-  return interviews
-    .filter((i) => isCandidatePending(i.type, i.interviewee, [i.createdAt]))
-    .flatMap((i) => i.feedbacks.map((f) => f.interviewer));
 }
 
 export async function createAutoTask(

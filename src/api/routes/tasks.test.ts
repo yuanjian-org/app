@@ -15,10 +15,6 @@ import crypto from "crypto";
 import sinon from "sinon";
 import { features } from "../../shared/Features";
 import moment from "moment";
-import {
-  volunteerApplyingforMentorField,
-  volunteerApplyingforMentorFieldYes,
-} from "../../shared/applicationFields";
 import { TRPCError } from "@trpc/server";
 
 describe("Tasks Route Impl", () => {
@@ -145,14 +141,12 @@ describe("Tasks Route Impl", () => {
     const exams = (d: string) => ({
       commsExam: d,
       handbookExam: d,
-      menteeInterviewerExam: d,
     });
 
     let clock: sinon.SinonFakeTimers;
     beforeEach(() => {
       clock = sinon.useFakeTimers({ now, toFake: ["Date"] });
       sinon.stub(features, "exams").value(true);
-      sinon.stub(features, "interviews").value(true);
     });
     afterEach(() => {
       clock.restore();
@@ -181,22 +175,6 @@ describe("Tasks Route Impl", () => {
         { mentorId, menteeId: await mkUser(), transactional, endsAt },
         { transaction },
       );
-
-    const mkInterview = async (
-      type: "MenteeInterview" | "MentorInterview",
-      interviewee: Record<string, unknown>,
-      interviewerId: string,
-      createdAt = now,
-    ) => {
-      const i = await db.Interview.create(
-        { type, intervieweeId: await mkUser(interviewee), createdAt },
-        { transaction },
-      );
-      await db.InterviewFeedback.create(
-        { interviewId: i.id, interviewerId },
-        { transaction },
-      );
-    };
 
     const mkTask = (assigneeId: string, autoTaskId: string) =>
       db.Task.create({ assigneeId, autoTaskId, done: false }, { transaction });
@@ -278,75 +256,20 @@ describe("Tasks Route Impl", () => {
       ]);
     });
 
-    it("creates tasks for interviewers of active interviews", async () => {
-      const mentorApplicant = {
-        roles: ["Volunteer"],
-        volunteerApplication: {
-          [volunteerApplyingforMentorField]: volunteerApplyingforMentorFieldYes,
-        },
-      };
-      const old = new Date("2026-07-01T00:00:00+08:00");
+    it("does not create exam tasks for interviewers without mentorships", async () => {
+      const interviewer = await mkUser({ roles: ["Interviewer"] });
+      const interview = await db.Interview.create(
+        { type: "MenteeInterview", intervieweeId: await mkUser() },
+        { transaction },
+      );
+      await db.InterviewFeedback.create(
+        { interviewId: interview.id, interviewerId: interviewer },
+        { transaction },
+      );
 
-      const ir = {
-        pendingMentee: await mkUser({ state: exams(expiring) }),
-        passed: await mkUser({ state: exams(valid) }),
-        decidedMentee: await mkUser(),
-        pendingMentor: await mkUser(),
-        staleMentor: await mkUser(),
-        acceptedMentor: await mkUser(),
-        notMentorApplicant: await mkUser(),
-        dualRole: await mkUser(),
-      };
-      await mkInterview("MenteeInterview", {}, ir.pendingMentee);
-      await mkInterview("MenteeInterview", {}, ir.passed);
-      await mkInterview(
-        "MenteeInterview",
-        { menteeStatus: "现届学子" },
-        ir.decidedMentee,
-      );
-      await mkInterview("MentorInterview", mentorApplicant, ir.pendingMentor);
-      await mkInterview(
-        "MentorInterview",
-        mentorApplicant,
-        ir.staleMentor,
-        old,
-      );
-      await mkInterview(
-        "MentorInterview",
-        { ...mentorApplicant, roles: ["Mentor"] },
-        ir.acceptedMentor,
-      );
-      await mkInterview(
-        "MentorInterview",
-        { roles: ["Volunteer"], volunteerApplication: {} },
-        ir.notMentorApplicant,
-      );
-      await mkInterview("MenteeInterview", {}, ir.dualRole);
-      await mkMentorship(ir.dualRole, false);
-
-      // Interviews disabled: interviewers get nothing.
-      sinon.stub(features, "interviews").value(false);
-      await createAutoTasks(transaction);
-      expect(await openTasks(ir.pendingMentee)).to.deep.equal([]);
-
-      sinon.stub(features, "interviews").value(true);
       await createAutoTasks(transaction);
 
-      expect(await openTasks(ir.pendingMentee)).to.deep.equal(["study-comms"]);
-      expect(await openTasks(ir.pendingMentor)).to.deep.equal(["study-comms"]);
-      expect(await openTasks(ir.dualRole)).to.deep.equal([
-        "study-comms",
-        "study-handbook",
-      ]);
-      for (const id of [
-        ir.passed,
-        ir.decidedMentee,
-        ir.staleMentor,
-        ir.acceptedMentor,
-        ir.notMentorApplicant,
-      ]) {
-        expect(await openTasks(id)).to.deep.equal([]);
-      }
+      expect(await openTasks(interviewer)).to.deep.equal([]);
     });
   });
 
