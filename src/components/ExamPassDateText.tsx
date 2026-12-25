@@ -8,17 +8,15 @@ import { isExamExpired, isExamAboutToExpire } from "shared/exams";
 
 export default function ExamPassDateText({
   lastPassed,
-  expiryDays,
 }: {
   lastPassed: DateColumn | undefined;
-  expiryDays?: number;
 }) {
   return (
     <Text
       color={
-        isExamExpired(lastPassed, expiryDays)
+        isExamExpired(lastPassed)
           ? actionRequiredTextColor
-          : isExamAboutToExpire(lastPassed, expiryDays)
+          : isExamAboutToExpire(lastPassed)
             ? warningTextColor
             : okTextColor
       }

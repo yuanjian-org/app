@@ -216,13 +216,14 @@ const listPendingCandidates = procedure
     );
   });
 
-function isCandidatePending(
+export function isCandidatePending(
   type: InterviewType,
-  candidate: User & {
-    menteeApplication: Record<string, any> | null;
-    volunteerApplication: Record<string, any> | null;
+  candidate: Pick<User, "menteeStatus" | "roles"> & {
+    menteeApplication: Record<string, unknown> | null;
+    volunteerApplication: Record<string, unknown> | null;
   },
   interviewsCreatedAt: Date[],
+  now: Date = new Date(),
 ) {
   if (type == "MenteeInterview") {
     return candidate.menteeStatus === null;
@@ -241,7 +242,7 @@ function isCandidatePending(
   } else {
     // Treat a mentor interview as done after 60 days of creation
     return interviewsCreatedAt.some(
-      (d) => diffInMinutes(d, new Date()) < 60 * 24 * 60,
+      (d) => diffInMinutes(d, now) < 60 * 24 * 60,
     );
   }
 }

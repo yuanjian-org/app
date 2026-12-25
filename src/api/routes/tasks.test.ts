@@ -12,7 +12,8 @@ import db from "../database/db";
 import sequelize from "../database/sequelize";
 import { Transaction } from "sequelize";
 import crypto from "crypto";
-import moment from "moment";
+import moment from "moment-timezone";
+import { examExpiryTimezone } from "../../shared/exams";
 import { TRPCError } from "@trpc/server";
 
 describe("Tasks Route Impl", () => {
@@ -131,81 +132,300 @@ describe("Tasks Route Impl", () => {
   });
 
   describe("createAutoTasks", () => {
-    it("should create auto tasks for mentors with expiring exams in ongoing mentorships", async () => {
-      const mentorWithExpiringExams = await db.User.create(
+    const shanghai = (isoLocal: string) =>
+      moment.tz(isoLocal, examExpiryTimezone);
+
+    it("should do nothing when exams feature is disabled", async () => {
+      const mentor = await db.User.create(
         {
           email: `${crypto.randomUUID()}@example.com`,
-          name: "Mentor With Expiring Exams",
+          name: "Mentor No Exams Feature",
           roles: ["Mentor"],
-          state: {
-            commsExam: moment().subtract(336, "days").toDate(),
-            handbookExam: moment().subtract(336, "days").toDate(),
-          },
+          state: {},
         },
         { transaction },
       );
-
-      const mentorWithoutExpiringExams = await db.User.create(
-        {
-          email: `${crypto.randomUUID()}@example.com`,
-          name: "Mentor Without Expiring Exams",
-          roles: ["Mentor"],
-          state: {
-            commsExam: moment().toDate(),
-            handbookExam: moment().toDate(),
-          },
-        },
-        { transaction },
-      );
-
-      const mentee1 = await createTestUser(["Mentee"]);
-      const mentee2 = await createTestUser(["Mentee"]);
-
+      const mentee = await createTestUser(["Mentee"]);
       await db.Mentorship.create(
         {
-          mentorId: mentorWithExpiringExams.id,
-          menteeId: mentee1.id,
-          status: "进行中",
-          expectedEndAt: new Date(Date.now() + 1000000000),
-          summaryRequired: true,
-          matchMessage: "",
+          mentorId: mentor.id,
+          menteeId: mentee.id,
           transactional: false,
+          endsAt: null,
         },
         { transaction },
       );
 
-      await db.Mentorship.create(
-        {
-          mentorId: mentorWithoutExpiringExams.id,
-          menteeId: mentee2.id,
-          status: "进行中",
-          expectedEndAt: new Date(Date.now() + 1000000000),
-          summaryRequired: true,
-          matchMessage: "",
-          transactional: false,
-        },
-        { transaction },
-      );
-
-      await createAutoTasks(transaction);
-
-      const tasksForMentorWithExpiringExams = await db.Task.findAll({
-        where: { assigneeId: mentorWithExpiringExams.id },
-        transaction,
+      await createAutoTasks(transaction, {
+        features: { exams: false, interviews: true },
+        now: shanghai("2026-09-15 12:00:00"),
       });
 
-      expect(tasksForMentorWithExpiringExams.length).to.equal(2);
-      const taskIds = tasksForMentorWithExpiringExams.map((t) => t.autoTaskId);
-      expect(taskIds).to.include("study-comms");
-      expect(taskIds).to.include("study-handbook");
-
-      const tasksForMentorWithoutExpiringExams = await db.Task.findAll({
-        where: { assigneeId: mentorWithoutExpiringExams.id },
+      const tasks = await db.Task.findAll({
+        where: { assigneeId: mentor.id },
         transaction,
       });
-
-      expect(tasksForMentorWithoutExpiringExams.length).to.equal(0);
+      expect(tasks.length).to.equal(0);
     });
+
+    it(
+      "should create comms and handbook tasks for relational mentors, " +
+        "and only comms for transactional mentors",
+      async () => {
+        const now = shanghai("2026-09-15 12:00:00");
+        const aboutToExpire = shanghai("2026-01-15 12:00:00").toISOString();
+        const validPass = shanghai("2026-06-01 12:00:00").toISOString();
+
+        const relationalExpiring = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Relational Mentor Expiring",
+            roles: ["Mentor"],
+            state: {
+              commsExam: aboutToExpire,
+              handbookExam: aboutToExpire,
+            },
+          },
+          { transaction },
+        );
+
+        const transactionalExpiring = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Transactional Mentor Expiring",
+            roles: ["Mentor"],
+            state: {
+              commsExam: aboutToExpire,
+              handbookExam: aboutToExpire,
+            },
+          },
+          { transaction },
+        );
+
+        const mentorValid = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Mentor Valid Exams",
+            roles: ["Mentor"],
+            state: {
+              commsExam: validPass,
+              handbookExam: validPass,
+            },
+          },
+          { transaction },
+        );
+
+        const mentee1 = await createTestUser(["Mentee"]);
+        const mentee2 = await createTestUser(["Mentee"]);
+        const mentee3 = await createTestUser(["Mentee"]);
+
+        await db.Mentorship.create(
+          {
+            mentorId: relationalExpiring.id,
+            menteeId: mentee1.id,
+            transactional: false,
+            endsAt: null,
+          },
+          { transaction },
+        );
+
+        await db.Mentorship.create(
+          {
+            mentorId: transactionalExpiring.id,
+            menteeId: mentee2.id,
+            transactional: true,
+            endsAt: null,
+          },
+          { transaction },
+        );
+
+        await db.Mentorship.create(
+          {
+            mentorId: mentorValid.id,
+            menteeId: mentee3.id,
+            transactional: false,
+            endsAt: null,
+          },
+          { transaction },
+        );
+
+        await createAutoTasks(transaction, {
+          features: { exams: true, interviews: false },
+          now,
+        });
+
+        const relationalTasks = await db.Task.findAll({
+          where: { assigneeId: relationalExpiring.id },
+          transaction,
+        });
+        expect(relationalTasks.map((t) => t.autoTaskId)).to.have.members([
+          "study-comms",
+          "study-handbook",
+        ]);
+
+        const transactionalTasks = await db.Task.findAll({
+          where: { assigneeId: transactionalExpiring.id },
+          transaction,
+        });
+        expect(transactionalTasks.map((t) => t.autoTaskId)).to.have.members([
+          "study-comms",
+        ]);
+
+        const validTasks = await db.Task.findAll({
+          where: { assigneeId: mentorValid.id },
+          transaction,
+        });
+        expect(validTasks.length).to.equal(0);
+      },
+    );
+
+    it(
+      "should create study-interview and study-comms tasks for interviewers " +
+        "with active interviews only",
+      async () => {
+        const now = shanghai("2026-09-15 12:00:00");
+        const aboutToExpire = shanghai("2026-01-15 12:00:00").toISOString();
+        const validPass = shanghai("2026-06-01 12:00:00").toISOString();
+
+        const activeExpiring = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Active Interviewer Expiring",
+            roles: ["Interviewer"],
+            state: {
+              commsExam: aboutToExpire,
+              menteeInterviewerExam: aboutToExpire,
+            },
+          },
+          { transaction },
+        );
+
+        const activeNoPass = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Active Interviewer No Pass",
+            roles: ["Interviewer"],
+            state: null,
+          },
+          { transaction },
+        );
+
+        const activeValid = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Active Interviewer Valid",
+            roles: ["Interviewer"],
+            state: {
+              commsExam: validPass,
+              menteeInterviewerExam: validPass,
+            },
+          },
+          { transaction },
+        );
+
+        const finishedInterviewer = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Finished Interviewer",
+            roles: ["Interviewer"],
+            state: {},
+          },
+          { transaction },
+        );
+
+        const pendingCandidate = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Pending Candidate",
+            roles: [],
+            menteeStatus: null,
+          },
+          { transaction },
+        );
+
+        const finishedCandidate = await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Finished Candidate",
+            roles: ["Mentee"],
+            menteeStatus: "现届学子",
+          },
+          { transaction },
+        );
+
+        const activeInterview = await db.Interview.create(
+          {
+            type: "MenteeInterview",
+            intervieweeId: pendingCandidate.id,
+          },
+          { transaction },
+        );
+        const finishedInterview = await db.Interview.create(
+          {
+            type: "MenteeInterview",
+            intervieweeId: finishedCandidate.id,
+          },
+          { transaction },
+        );
+
+        await db.InterviewFeedback.bulkCreate(
+          [
+            {
+              interviewId: activeInterview.id,
+              interviewerId: activeExpiring.id,
+            },
+            {
+              interviewId: activeInterview.id,
+              interviewerId: activeNoPass.id,
+            },
+            {
+              interviewId: activeInterview.id,
+              interviewerId: activeValid.id,
+            },
+            {
+              interviewId: finishedInterview.id,
+              interviewerId: finishedInterviewer.id,
+            },
+          ],
+          { transaction },
+        );
+
+        await createAutoTasks(transaction, {
+          features: { exams: true, interviews: true },
+          now,
+        });
+
+        const expiringTasks = await db.Task.findAll({
+          where: { assigneeId: activeExpiring.id },
+          transaction,
+        });
+        expect(expiringTasks.map((t) => t.autoTaskId)).to.have.members([
+          "study-comms",
+          "study-interview",
+        ]);
+
+        const noPassTasks = await db.Task.findAll({
+          where: { assigneeId: activeNoPass.id },
+          transaction,
+        });
+        expect(noPassTasks.map((t) => t.autoTaskId)).to.have.members([
+          "study-comms",
+          "study-interview",
+        ]);
+
+        const validTasks = await db.Task.findAll({
+          where: { assigneeId: activeValid.id },
+          transaction,
+        });
+        expect(validTasks.length).to.equal(0);
+
+        const finishedTasks = await db.Task.findAll({
+          where: { assigneeId: finishedInterviewer.id },
+          transaction,
+        });
+        expect(finishedTasks.length).to.equal(0);
+      },
+    );
   });
 
   describe("listImpl", () => {

@@ -75,11 +75,15 @@ type SingleRestoreOutcome =
 let activeAiMinutesRestore: Promise<RestoreAiMinutesResult | null> | null =
   null;
 
-type ExamAutoTaskStateKey = keyof Pick<UserState, "commsExam" | "handbookExam">;
+type ExamAutoTaskStateKey = keyof Pick<
+  UserState,
+  "commsExam" | "handbookExam" | "menteeInterviewerExam"
+>;
 
 const AUTO_TASK_EXAM_FIELD: Record<AutoTaskId, ExamAutoTaskStateKey> = {
   "study-comms": "commsExam",
   "study-handbook": "handbookExam",
+  "study-interview": "menteeInterviewerExam",
 };
 
 export default router({
@@ -534,9 +538,9 @@ async function renameDisplayedSummaryKey() {
 }
 
 /**
- * Marks pending exam deadline auto tasks (`study-comms`, `study-handbook`) as
- * complete when the assignee's `user.state` shows the corresponding exam was
- * passed recently (neither expired nor about to expire).
+ * Marks pending exam deadline auto tasks (`study-comms`, `study-handbook`,
+ * `study-interview`) as complete when the assignee's `user.state` shows the
+ * corresponding exam was passed recently (neither expired nor about to expire).
  */
 export async function completePassedExamAutoTasks() {
   if (!(await hasTables(["Tasks", "users"]))) {

@@ -1,11 +1,12 @@
 import axios from "axios";
 import crypto from "crypto";
-import moment from "moment";
+import moment from "moment-timezone";
 import { expect } from "chai";
 import sinon from "sinon";
 import { Op } from "sequelize";
 import { DISPLAYED_SUMMARY_KEY } from "../../shared/Summary";
 import { AutoTaskId } from "../../shared/Task";
+import { examExpiryTimezone } from "../../shared/exams";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
 import meetingSequelize from "../database/meetingSequelize";
@@ -228,6 +229,13 @@ describe("migration.ts", () => {
     });
 
     it("completes pending exam auto tasks when recently passed", async () => {
+      const shanghai = (isoLocal: string) =>
+        moment.tz(isoLocal, examExpiryTimezone);
+      const clock = sinon.useFakeTimers({
+        now: shanghai("2026-09-15 12:00:00").valueOf(),
+        toFake: ["Date"],
+      });
+
       const recentUserId = crypto.randomUUID();
       const mixedUserId = crypto.randomUUID();
       const expiringUserId = crypto.randomUUID();
@@ -241,101 +249,126 @@ describe("migration.ts", () => {
         creatorUserId,
       ];
 
-      const twoDaysAgo = moment().subtract(2, "days").toISOString();
-      const aboutToExpire = moment().subtract(356, "days").toISOString();
-      const expired = moment().subtract(370, "days").toISOString();
+      // On 2026-09-15:
+      // - 2026-09-13 expires 2027-10-01 (valid, not about to expire)
+      // - 2026-01-15 expires 2026-10-01 (about to expire within 30 days)
+      // - 2025-01-15 expired 2025-10-01 (expired)
+      const twoDaysAgo = shanghai("2026-09-13 12:00:00").toISOString();
+      const aboutToExpire = shanghai("2026-01-15 12:00:00").toISOString();
+      const expired = shanghai("2025-01-15 12:00:00").toISOString();
 
-      await db.User.bulkCreate([
-        {
-          id: recentUserId,
-          email: `migration-exam-recent-${recentUserId}@test.com`,
-          name: "Recent Exam User",
-          roles: ["Mentor"],
-          state: { commsExam: twoDaysAgo, handbookExam: twoDaysAgo },
-        },
-        {
-          id: mixedUserId,
-          email: `migration-exam-mixed-${mixedUserId}@test.com`,
-          name: "Mixed Exam User",
-          roles: ["Mentor"],
-          state: { commsExam: twoDaysAgo, handbookExam: expired },
-        },
-        {
-          id: expiringUserId,
-          email: `migration-exam-expiring-${expiringUserId}@test.com`,
-          name: "Expiring Exam User",
-          roles: ["Mentor"],
-          state: { commsExam: aboutToExpire, handbookExam: expired },
-        },
-        {
-          id: noStateUserId,
-          email: `migration-exam-nostate-${noStateUserId}@test.com`,
-          name: "No State User",
-          roles: ["Mentor"],
-          state: null,
-        },
-        {
-          id: creatorUserId,
-          email: `migration-exam-creator-${creatorUserId}@test.com`,
-          name: "Task Creator",
-          roles: ["Mentor"],
-        },
-      ]);
-
-      const recentComms = await db.Task.create({
-        assigneeId: recentUserId,
-        autoTaskId: "study-comms" as AutoTaskId,
-        done: false,
-      });
-      const recentHandbook = await db.Task.create({
-        assigneeId: recentUserId,
-        autoTaskId: "study-handbook" as AutoTaskId,
-        done: false,
-      });
-      const recentManual = await db.Task.create({
-        assigneeId: recentUserId,
-        creatorId: creatorUserId,
-        markdown: "Manual task should stay open",
-        done: false,
-      });
-      const mixedComms = await db.Task.create({
-        assigneeId: mixedUserId,
-        autoTaskId: "study-comms" as AutoTaskId,
-        done: false,
-      });
-      const mixedHandbook = await db.Task.create({
-        assigneeId: mixedUserId,
-        autoTaskId: "study-handbook" as AutoTaskId,
-        done: false,
-      });
-      const expiringComms = await db.Task.create({
-        assigneeId: expiringUserId,
-        autoTaskId: "study-comms" as AutoTaskId,
-        done: false,
-      });
-      const alreadyDoneExpired = await db.Task.create({
-        assigneeId: expiringUserId,
-        autoTaskId: "study-handbook" as AutoTaskId,
-        done: true,
-      });
-      const noStateComms = await db.Task.create({
-        assigneeId: noStateUserId,
-        autoTaskId: "study-comms" as AutoTaskId,
-        done: false,
-      });
-
-      const taskIds = [
-        recentComms.id,
-        recentHandbook.id,
-        recentManual.id,
-        mixedComms.id,
-        mixedHandbook.id,
-        expiringComms.id,
-        alreadyDoneExpired.id,
-        noStateComms.id,
-      ];
-
+      const taskIds: number[] = [];
       try {
+        await db.User.bulkCreate([
+          {
+            id: recentUserId,
+            email: `migration-exam-recent-${recentUserId}@test.com`,
+            name: "Recent Exam User",
+            roles: ["Mentor"],
+            state: {
+              commsExam: twoDaysAgo,
+              handbookExam: twoDaysAgo,
+              menteeInterviewerExam: twoDaysAgo,
+            },
+          },
+          {
+            id: mixedUserId,
+            email: `migration-exam-mixed-${mixedUserId}@test.com`,
+            name: "Mixed Exam User",
+            roles: ["Mentor"],
+            state: { commsExam: twoDaysAgo, handbookExam: expired },
+          },
+          {
+            id: expiringUserId,
+            email: `migration-exam-expiring-${expiringUserId}@test.com`,
+            name: "Expiring Exam User",
+            roles: ["Mentor"],
+            state: {
+              commsExam: aboutToExpire,
+              handbookExam: expired,
+              menteeInterviewerExam: aboutToExpire,
+            },
+          },
+          {
+            id: noStateUserId,
+            email: `migration-exam-nostate-${noStateUserId}@test.com`,
+            name: "No State User",
+            roles: ["Mentor"],
+            state: null,
+          },
+          {
+            id: creatorUserId,
+            email: `migration-exam-creator-${creatorUserId}@test.com`,
+            name: "Task Creator",
+            roles: ["Mentor"],
+          },
+        ]);
+
+        const recentComms = await db.Task.create({
+          assigneeId: recentUserId,
+          autoTaskId: "study-comms" as AutoTaskId,
+          done: false,
+        });
+        const recentHandbook = await db.Task.create({
+          assigneeId: recentUserId,
+          autoTaskId: "study-handbook" as AutoTaskId,
+          done: false,
+        });
+        const recentInterview = await db.Task.create({
+          assigneeId: recentUserId,
+          autoTaskId: "study-interview" as AutoTaskId,
+          done: false,
+        });
+        const recentManual = await db.Task.create({
+          assigneeId: recentUserId,
+          creatorId: creatorUserId,
+          markdown: "Manual task should stay open",
+          done: false,
+        });
+        const mixedComms = await db.Task.create({
+          assigneeId: mixedUserId,
+          autoTaskId: "study-comms" as AutoTaskId,
+          done: false,
+        });
+        const mixedHandbook = await db.Task.create({
+          assigneeId: mixedUserId,
+          autoTaskId: "study-handbook" as AutoTaskId,
+          done: false,
+        });
+        const expiringComms = await db.Task.create({
+          assigneeId: expiringUserId,
+          autoTaskId: "study-comms" as AutoTaskId,
+          done: false,
+        });
+        const expiringInterview = await db.Task.create({
+          assigneeId: expiringUserId,
+          autoTaskId: "study-interview" as AutoTaskId,
+          done: false,
+        });
+        const alreadyDoneExpired = await db.Task.create({
+          assigneeId: expiringUserId,
+          autoTaskId: "study-handbook" as AutoTaskId,
+          done: true,
+        });
+        const noStateComms = await db.Task.create({
+          assigneeId: noStateUserId,
+          autoTaskId: "study-comms" as AutoTaskId,
+          done: false,
+        });
+
+        taskIds.push(
+          recentComms.id,
+          recentHandbook.id,
+          recentInterview.id,
+          recentManual.id,
+          mixedComms.id,
+          mixedHandbook.id,
+          expiringComms.id,
+          expiringInterview.id,
+          alreadyDoneExpired.id,
+          noStateComms.id,
+        );
+
         await migrateDatabase();
         // Verify idempotency on a second run.
         await migrateDatabase();
@@ -345,15 +378,20 @@ describe("migration.ts", () => {
 
         void expect(await reloadDone(recentComms.id)).to.be.true;
         void expect(await reloadDone(recentHandbook.id)).to.be.true;
+        void expect(await reloadDone(recentInterview.id)).to.be.true;
         void expect(await reloadDone(mixedComms.id)).to.be.true;
         void expect(await reloadDone(alreadyDoneExpired.id)).to.be.true;
 
         void expect(await reloadDone(recentManual.id)).to.be.false;
         void expect(await reloadDone(mixedHandbook.id)).to.be.false;
         void expect(await reloadDone(expiringComms.id)).to.be.false;
+        void expect(await reloadDone(expiringInterview.id)).to.be.false;
         void expect(await reloadDone(noStateComms.id)).to.be.false;
       } finally {
-        await db.Task.destroy({ where: { id: taskIds } });
+        clock.restore();
+        if (taskIds.length > 0) {
+          await db.Task.destroy({ where: { id: taskIds } });
+        }
         await db.User.destroy({ where: { id: userIds } });
       }
     });

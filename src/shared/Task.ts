@@ -1,13 +1,16 @@
 import { z } from "zod";
 import { zMinUser } from "./User";
-import { zDateColumn } from "./DateColumn";
-import { prettifyDate } from "./strings/prettifyDate";
-import { defaultExamExpiryDays } from "./exams";
+import { DateColumn, zDateColumn } from "./DateColumn";
+import { getExamExpiryDate, isExamExpired } from "./exams";
 import { UserState } from "./UserState";
 import invariant from "./invariant";
-import moment from "moment";
+import { Moment } from "moment-timezone";
 
-export const zAutoTaskId = z.enum(["study-comms", "study-handbook"]);
+export const zAutoTaskId = z.enum([
+  "study-comms",
+  "study-handbook",
+  "study-interview",
+]);
 export type AutoTaskId = z.infer<typeof zAutoTaskId>;
 
 /**
@@ -43,37 +46,44 @@ export function getTaskMarkdown(
   t: Task,
   assigneeState: UserState | undefined,
   baseUrl: string,
+  now?: DateColumn | Moment,
 ): string {
   if (t.autoTaskId === null) {
     invariant(t.markdown !== null, "both autoTaskId and markdown are null");
     return t.markdown;
   } else if (
     t.autoTaskId === "study-comms" ||
-    t.autoTaskId === "study-handbook"
+    t.autoTaskId === "study-handbook" ||
+    t.autoTaskId === "study-interview"
   ) {
-    const link =
+    const base =
       t.autoTaskId === "study-comms"
-        ? `[《学生通讯原则》](${baseUrl}/study/comms)`
-        : `[《社会导师手册》](${baseUrl}/study/handbook)`;
-    const base = `${link}自学与评测`;
+        ? `[《学生通讯原则》](${baseUrl}/study/comms)自学与评测`
+        : t.autoTaskId === "study-handbook"
+          ? `[《社会导师手册》](${baseUrl}/study/handbook)自学与评测`
+          : `[面试官自学与评测](${baseUrl}/study/interview)`;
+    const resource =
+      t.autoTaskId === "study-interview" ? "面试信息" : "学生资料";
     const examPassedAt =
       t.autoTaskId === "study-comms"
         ? assigneeState?.commsExam
-        : assigneeState?.handbookExam;
+        : t.autoTaskId === "study-handbook"
+          ? assigneeState?.handbookExam
+          : assigneeState?.menteeInterviewerExam;
 
     if (t.done || !assigneeState) {
       return `请完成${base}。`;
     } else if (!examPassedAt) {
       // The user has never passed the exam.
-      return `请完成${base}，之后即可访问相关的学生资料。`;
+      return `请完成${base}，之后即可访问相关的${resource}。`;
     } else {
-      // The user has passed the exam but about to expire.
-      const expiry = moment(examPassedAt).add(defaultExamExpiryDays, "days");
-      const expired = expiry.isBefore(moment());
+      // The user has passed the exam, which is about to expire or has expired.
+      const expiry = getExamExpiryDate(examPassedAt);
+      const expired = isExamExpired(examPassedAt, now);
       return (
         `${base}需每年完成一次。你的上次评测结果**${expired ? "已" : "将"}于` +
-        `${prettifyDate(expiry.toDate())}过期**。` +
-        `为确保继续访问学生资料，请尽早完成评测。`
+        `${expiry.format("YYYY年M月D日")}过期**。` +
+        `为确保继续访问${resource}，请尽早完成评测。`
       );
     }
   } else {

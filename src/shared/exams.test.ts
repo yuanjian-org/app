@@ -1,178 +1,211 @@
 import { expect } from "chai";
+import moment from "moment-timezone";
 import {
+  examExpiryTimezone,
+  getExamExpiryDate,
   isExamExpired,
   isExamAboutToExpire,
-  defaultExamExpiryDays,
   calculateExamsRequired,
-  interviewExamExpiryDays,
 } from "./exams";
 
+const shanghai = (isoLocal: string) => moment.tz(isoLocal, examExpiryTimezone);
+
 describe("Exams Requirements", () => {
+  describe("getExamExpiryDate", () => {
+    it("expires on same-year Oct 1 if passed at least 180 days before", () => {
+      // 2026-04-04 00:00 + 180 days = 2026-10-01 00:00 exactly.
+      expect(
+        getExamExpiryDate(shanghai("2026-04-04 00:00:00").toDate()).valueOf(),
+      ).to.equal(shanghai("2026-10-01 00:00:00").valueOf());
+
+      expect(
+        getExamExpiryDate(shanghai("2026-01-15 12:00:00").toDate()).valueOf(),
+      ).to.equal(shanghai("2026-10-01 00:00:00").valueOf());
+    });
+
+    it("rolls to next-year Oct 1 if passed <180d before Oct 1", () => {
+      // 1 second after the 180-day cutoff rolls to 2027-10-01.
+      expect(
+        getExamExpiryDate(shanghai("2026-04-04 00:00:01").toDate()).valueOf(),
+      ).to.equal(shanghai("2027-10-01 00:00:00").valueOf());
+
+      expect(
+        getExamExpiryDate(shanghai("2026-07-15 12:00:00").toDate()).valueOf(),
+      ).to.equal(shanghai("2027-10-01 00:00:00").valueOf());
+
+      expect(
+        getExamExpiryDate(shanghai("2026-09-15 12:00:00").toDate()).valueOf(),
+      ).to.equal(shanghai("2027-10-01 00:00:00").valueOf());
+    });
+
+    it("expires next-year Oct 1 on/after Oct 1 (no 2-year skip)", () => {
+      expect(
+        getExamExpiryDate(shanghai("2026-10-01 00:00:00").toDate()).valueOf(),
+      ).to.equal(shanghai("2027-10-01 00:00:00").valueOf());
+
+      expect(
+        getExamExpiryDate(shanghai("2026-10-02 12:00:00").toDate()).valueOf(),
+      ).to.equal(shanghai("2027-10-01 00:00:00").valueOf());
+
+      expect(
+        getExamExpiryDate(shanghai("2026-12-25 12:00:00").toDate()).valueOf(),
+      ).to.equal(shanghai("2027-10-01 00:00:00").valueOf());
+    });
+
+    it("handles leap years accurately", () => {
+      expect(
+        getExamExpiryDate(shanghai("2028-04-04 00:00:00").toDate()).valueOf(),
+      ).to.equal(shanghai("2028-10-01 00:00:00").valueOf());
+
+      expect(
+        getExamExpiryDate(shanghai("2028-04-04 00:00:01").toDate()).valueOf(),
+      ).to.equal(shanghai("2029-10-01 00:00:00").valueOf());
+    });
+  });
+
   describe("isExamExpired", () => {
     it("should return true if lastPassed is undefined", () => {
-      const result = isExamExpired(undefined);
-      void expect(result).to.be.true;
+      void expect(isExamExpired(undefined)).to.be.true;
     });
 
-    it("should return true if lastPassed is strictly older than expiryDays", () => {
-      // Create a date that is (defaultExamExpiryDays + 1) days ago.
-      // Use absolute epoch math to avoid timezone/DST flakiness.
-      const daysAgo = defaultExamExpiryDays + 1;
-      const lastPassed = new Date(
-        Date.now() - daysAgo * 86400000,
-      ).toISOString();
-      const result = isExamExpired(lastPassed);
-      void expect(result).to.be.true;
+    it("enforces [Oct 1 Y, Oct 1 Y+1) boundary in Asia/Shanghai", () => {
+      const passed = shanghai("2026-01-15 12:00:00").toISOString();
+
+      // 1ms before 2026-10-01 00:00 Asia/Shanghai (2026-09-30 15:59:59.999Z)
+      const justBefore = moment("2026-09-30T15:59:59.999Z");
+      void expect(isExamExpired(passed, justBefore)).to.be.false;
+
+      // Exactly 2026-10-01 00:00 Asia/Shanghai (2026-09-30 16:00:00.000Z)
+      const exactExpiry = moment("2026-09-30T16:00:00.000Z");
+      void expect(isExamExpired(passed, exactExpiry)).to.be.true;
+
+      const afterExpiry = shanghai("2026-12-25 12:00:00");
+      void expect(isExamExpired(passed, afterExpiry)).to.be.true;
     });
 
-    it("should return false if lastPassed is newer than expiryDays", () => {
-      const daysAgo = defaultExamExpiryDays - 1;
-      const lastPassed = new Date(
-        Date.now() - daysAgo * 86400000,
-      ).toISOString();
-      const result = isExamExpired(lastPassed);
-      void expect(result).to.be.false;
-    });
-
-    it("should work correctly with custom expiryDays", () => {
-      const customExpiryDays = 300;
-
-      const expiredDate = new Date(
-        Date.now() - (customExpiryDays + 1) * 86400000,
-      ).toISOString();
-      void expect(isExamExpired(expiredDate, customExpiryDays)).to.be.true;
-
-      const validDate = new Date(
-        Date.now() - (customExpiryDays - 1) * 86400000,
-      ).toISOString();
-      void expect(isExamExpired(validDate, customExpiryDays)).to.be.false;
+    it("keeps passes within 180d before Oct 1 valid until next year", () => {
+      const passedInSep = shanghai("2026-09-15 12:00:00").toISOString();
+      void expect(isExamExpired(passedInSep, shanghai("2026-10-01 00:00:00")))
+        .to.be.false;
+      void expect(isExamExpired(passedInSep, shanghai("2027-09-30 23:59:59")))
+        .to.be.false;
+      void expect(isExamExpired(passedInSep, shanghai("2027-10-01 00:00:00")))
+        .to.be.true;
     });
   });
 
   describe("isExamAboutToExpire", () => {
     it("should return true if lastPassed is undefined", () => {
-      const result = isExamAboutToExpire(undefined);
-      void expect(result).to.be.true;
+      void expect(isExamAboutToExpire(undefined)).to.be.true;
     });
 
-    it("should return true if lastPassed is within the 30-day about to expire window", () => {
-      // If defaultExpiryDays is 365, the window is 335 to 365.
-      const daysAgo = defaultExamExpiryDays - 15; // e.g. 350 days ago
-      const lastPassed = new Date(
-        Date.now() - daysAgo * 86400000,
-      ).toISOString();
-      const result = isExamAboutToExpire(lastPassed);
-      void expect(result).to.be.true;
-    });
+    it("triggers 30 days before Oct 1 (Sep 1 00:00 Asia/Shanghai)", () => {
+      const passed = shanghai("2026-01-15 12:00:00").toISOString();
 
-    it("should return false if lastPassed is not about to expire (safely valid)", () => {
-      const daysAgo = defaultExamExpiryDays - 40; // e.g. 325 days ago
-      const lastPassed = new Date(
-        Date.now() - daysAgo * 86400000,
-      ).toISOString();
-      const result = isExamAboutToExpire(lastPassed);
-      void expect(result).to.be.false;
-    });
+      // 1ms before 2026-09-01 00:00 Asia/Shanghai (2026-08-31 15:59:59.999Z)
+      const justBeforeWarning = moment("2026-08-31T15:59:59.999Z");
+      void expect(isExamAboutToExpire(passed, justBeforeWarning)).to.be.false;
 
-    it("should return true if the exam has already expired", () => {
-      const daysAgo = defaultExamExpiryDays + 10; // e.g. 375 days ago
-      const lastPassed = new Date(
-        Date.now() - daysAgo * 86400000,
-      ).toISOString();
-      const result = isExamAboutToExpire(lastPassed);
-      void expect(result).to.be.true;
+      // Exactly 2026-09-01 00:00 Asia/Shanghai (2026-08-31 16:00:00.000Z)
+      const exactWarning = moment("2026-08-31T16:00:00.000Z");
+      void expect(isExamAboutToExpire(passed, exactWarning)).to.be.true;
+
+      // Mid-September (still not expired, but about to expire)
+      const midSep = shanghai("2026-09-15 12:00:00");
+      void expect(isExamExpired(passed, midSep)).to.be.false;
+      void expect(isExamAboutToExpire(passed, midSep)).to.be.true;
+
+      // After Oct 1 (expired)
+      const afterOct1 = shanghai("2026-10-10 12:00:00");
+      void expect(isExamAboutToExpire(passed, afterOct1)).to.be.true;
     });
   });
 });
 
 describe("calculateExamsRequired", () => {
+  const now = shanghai("2026-10-05 12:00:00");
+
   it("should return undefined for all if state is undefined", () => {
-    // Tests that if state is undefined, we return undefined regardless
-    // of whether the exams feature is enabled.
-    const res1 = calculateExamsRequired({
+    const res = calculateExamsRequired({
       state: undefined,
       features: { exams: true },
+      now,
     });
-    void expect(res1.commsExamRequired).to.be.undefined;
-    void expect(res1.interviewExamRequired).to.be.undefined;
-    void expect(res1.handbookExamRequired).to.be.undefined;
+    void expect(res.commsExamRequired).to.be.undefined;
+    void expect(res.interviewExamRequired).to.be.undefined;
+    void expect(res.handbookExamRequired).to.be.undefined;
   });
 
   it("should return false for all if exams feature is disabled", () => {
-    // When features.exams is false, we should not require any exams.
-    const res1 = calculateExamsRequired({
+    const res = calculateExamsRequired({
       state: {},
       features: { exams: false },
-    });
-    void expect(res1.commsExamRequired).to.be.false;
-    void expect(res1.interviewExamRequired).to.be.false;
-    void expect(res1.handbookExamRequired).to.be.false;
-  });
-
-  it("should require exams if state is empty and exams enabled", () => {
-    // If exams feature is active and user state is empty, they must pass.
-    const res = calculateExamsRequired({
-      state: {},
-      features: { exams: true },
-    });
-    void expect(res.commsExamRequired).to.be.true;
-    void expect(res.interviewExamRequired).to.be.true;
-    void expect(res.handbookExamRequired).to.be.true;
-  });
-
-  it("should not require exams if passed recently and exams enabled", () => {
-    // If all exams were passed within their respective validity window,
-    // none of them should be marked as required.
-    const res = calculateExamsRequired({
-      state: {
-        commsExam: new Date(Date.now() - 100 * 86400000).toISOString(),
-        menteeInterviewerExam: new Date(
-          Date.now() - 100 * 86400000,
-        ).toISOString(),
-        handbookExam: new Date(Date.now() - 100 * 86400000).toISOString(),
-      },
-      features: { exams: true },
+      now,
     });
     void expect(res.commsExamRequired).to.be.false;
     void expect(res.interviewExamRequired).to.be.false;
     void expect(res.handbookExamRequired).to.be.false;
   });
 
-  it("should require comms/handbook exams after default expiry days", () => {
-    // If comms and handbook exams are expired, they should be required.
+  it("should require exams if state is empty and exams enabled", () => {
     const res = calculateExamsRequired({
-      state: {
-        commsExam: new Date(
-          Date.now() - (defaultExamExpiryDays + 1) * 86400000,
-        ).toISOString(),
-        menteeInterviewerExam: new Date(
-          Date.now() - 100 * 86400000,
-        ).toISOString(),
-        handbookExam: new Date(
-          Date.now() - (defaultExamExpiryDays + 1) * 86400000,
-        ).toISOString(),
-      },
+      state: {},
       features: { exams: true },
+      now,
     });
     void expect(res.commsExamRequired).to.be.true;
-    void expect(res.interviewExamRequired).to.be.false;
+    void expect(res.interviewExamRequired).to.be.true;
     void expect(res.handbookExamRequired).to.be.true;
   });
 
-  it("should require interview exam after interview expiry days", () => {
-    // If the interviewer exam has expired, it should be required.
-    const res = calculateExamsRequired({
+  it("uses the same Oct 1 expiry rule for all three exams", () => {
+    const validPass = shanghai("2026-05-01 12:00:00").toISOString();
+    const expiredPass = shanghai("2026-03-01 12:00:00").toISOString();
+
+    // All valid (passed after Apr 4 -> expire 2027-10-01)
+    const allValid = calculateExamsRequired({
       state: {
-        commsExam: new Date(Date.now() - 100 * 86400000).toISOString(),
-        menteeInterviewerExam: new Date(
-          Date.now() - (interviewExamExpiryDays + 1) * 86400000,
-        ).toISOString(),
-        handbookExam: new Date(Date.now() - 100 * 86400000).toISOString(),
+        commsExam: validPass,
+        menteeInterviewerExam: validPass,
+        handbookExam: validPass,
       },
       features: { exams: true },
+      now,
+    });
+    void expect(allValid.commsExamRequired).to.be.false;
+    void expect(allValid.interviewExamRequired).to.be.false;
+    void expect(allValid.handbookExamRequired).to.be.false;
+
+    // All expired (passed before Apr 4 -> expired 2026-10-01)
+    const allExpired = calculateExamsRequired({
+      state: {
+        commsExam: expiredPass,
+        menteeInterviewerExam: expiredPass,
+        handbookExam: expiredPass,
+      },
+      features: { exams: true },
+      now,
+    });
+    void expect(allExpired.commsExamRequired).to.be.true;
+    void expect(allExpired.interviewExamRequired).to.be.true;
+    void expect(allExpired.handbookExamRequired).to.be.true;
+  });
+
+  it("keeps interview exam valid past 300 days until Oct 1", () => {
+    // Passed 2025-11-01 -> expires 2026-10-01 (334 days later, > 300 days).
+    const passedNov = shanghai("2025-11-01 12:00:00").toISOString();
+    const after310Days = shanghai("2026-09-07 12:00:00");
+    const res = calculateExamsRequired({
+      state: {
+        commsExam: passedNov,
+        menteeInterviewerExam: passedNov,
+        handbookExam: passedNov,
+      },
+      features: { exams: true },
+      now: after310Days,
     });
     void expect(res.commsExamRequired).to.be.false;
-    void expect(res.interviewExamRequired).to.be.true;
+    void expect(res.interviewExamRequired).to.be.false;
     void expect(res.handbookExamRequired).to.be.false;
   });
 });

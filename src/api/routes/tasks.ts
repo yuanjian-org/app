@@ -4,6 +4,7 @@ import { z } from "zod";
 import db from "../database/db";
 import { AutoTaskId, isAutoTask, Task, zTask } from "../../shared/Task";
 import {
+  extraUserAttributesForInterviews,
   taskAttributes,
   taskInclude,
 } from "../database/models/attributesAndIncludes";
@@ -13,12 +14,15 @@ import {
   notFoundError,
 } from "../errors";
 import sequelize from "../database/sequelize";
-import { zDateColumn } from "../../shared/DateColumn";
-import moment from "moment";
+import { DateColumn, zDateColumn } from "../../shared/DateColumn";
+import moment, { Moment } from "moment-timezone";
 import { Op, Transaction } from "sequelize";
 import { isExamAboutToExpire } from "../../shared/exams";
+import { Features, features } from "../../shared/Features";
+import { UserState } from "../../shared/UserState";
 import { scheduleNotificationBeforeSavingData } from "./scheduledNotifications";
 import { whereMentorshipIsOngoing } from "./mentorships";
+import { isCandidatePending } from "./interviews";
 import { isPermittedtoAccessMentee, isPermittedtoAccessMentor } from "./users";
 import { isPermitted } from "../../shared/Role";
 import User from "../../shared/User";
@@ -298,11 +302,23 @@ export default router({
   getLastTasksUpdatedAt,
 });
 
-export async function createAutoTasks(transaction: Transaction) {
+export async function createAutoTasks(
+  transaction: Transaction,
+  options?: {
+    features?: Features;
+    now?: DateColumn | Moment;
+  },
+) {
+  const activeFeatures = options?.features ?? features;
+  if (!activeFeatures.exams) return;
+
+  const now = options?.now ?? moment();
+  const nowDate = moment(now).toDate();
+
   // Find all ongoing mentorships
   const mentorships = await db.Mentorship.findAll({
     where: whereMentorshipIsOngoing(),
-    attributes: [],
+    attributes: ["transactional"],
     include: [
       {
         association: "mentor",
@@ -312,17 +328,77 @@ export async function createAutoTasks(transaction: Transaction) {
     transaction,
   });
 
-  // Create study-comms tasks
+  const commsMentors = new Map<string, UserState | null>();
+  const handbookMentors = new Map<string, UserState | null>();
   for (const m of mentorships) {
-    if (isExamAboutToExpire(m.mentor.state?.commsExam)) {
-      await createAutoTask(m.mentor.id, "study-comms", transaction);
+    commsMentors.set(m.mentor.id, m.mentor.state);
+    if (!m.transactional) {
+      handbookMentors.set(m.mentor.id, m.mentor.state);
     }
   }
 
-  // Create study-handbook tasks
-  for (const m of mentorships) {
-    if (isExamAboutToExpire(m.mentor.state?.handbookExam)) {
-      await createAutoTask(m.mentor.id, "study-handbook", transaction);
+  // Create study-comms tasks for ongoing mentorship mentors
+  for (const [mentorId, state] of commsMentors) {
+    if (isExamAboutToExpire(state?.commsExam, now)) {
+      await createAutoTask(mentorId, "study-comms", transaction);
+    }
+  }
+
+  // Create study-handbook tasks only for ongoing relational mentors
+  for (const [mentorId, state] of handbookMentors) {
+    if (isExamAboutToExpire(state?.handbookExam, now)) {
+      await createAutoTask(mentorId, "study-handbook", transaction);
+    }
+  }
+
+  // Create study-comms and study-interview tasks for interviewers with
+  // active/unfinished interviews
+  if (activeFeatures.interviews) {
+    const feedbacks = await db.InterviewFeedback.findAll({
+      attributes: [],
+      include: [
+        {
+          association: "interviewer",
+          attributes: ["id", "state"],
+          required: true,
+        },
+        {
+          association: "interview",
+          attributes: ["type", "createdAt"],
+          required: true,
+          include: [
+            {
+              association: "interviewee",
+              attributes: extraUserAttributesForInterviews,
+              required: true,
+            },
+          ],
+        },
+      ],
+      transaction,
+    });
+
+    const activeInterviewers = new Map<string, UserState | null>();
+    for (const f of feedbacks) {
+      if (
+        isCandidatePending(
+          f.interview.type,
+          f.interview.interviewee,
+          [f.interview.createdAt],
+          nowDate,
+        )
+      ) {
+        activeInterviewers.set(f.interviewer.id, f.interviewer.state);
+      }
+    }
+
+    for (const [interviewerId, state] of activeInterviewers) {
+      if (isExamAboutToExpire(state?.commsExam, now)) {
+        await createAutoTask(interviewerId, "study-comms", transaction);
+      }
+      if (isExamAboutToExpire(state?.menteeInterviewerExam, now)) {
+        await createAutoTask(interviewerId, "study-interview", transaction);
+      }
     }
   }
 }

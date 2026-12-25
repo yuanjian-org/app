@@ -39,10 +39,13 @@ export default async function submit(
   );
 
   // Update task state
-  if (exam === "commsExam" || exam === "handbookExam") {
-    // Force type check
-    const autoTaskId: AutoTaskId =
-      exam === "commsExam" ? "study-comms" : "study-handbook";
+  const examToAutoTaskId: Partial<Record<keyof UserState, AutoTaskId>> = {
+    commsExam: "study-comms",
+    handbookExam: "study-handbook",
+    menteeInterviewerExam: "study-interview",
+  };
+  const autoTaskId = examToAutoTaskId[exam];
+  if (autoTaskId) {
     await db.Task.update(
       {
         done: true,
