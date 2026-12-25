@@ -232,14 +232,18 @@ describe("migration.ts", () => {
       try {
         await migrateDatabase();
 
-        // Silent call with no substantial sibling transcript is fully deleted.
-        const deletedTranscript =
+        // Silent call with no substantial sibling transcript is left untouched.
+        const silentTranscript =
           await db.Transcript.findByPk(silentTranscriptId);
-        void expect(deletedTranscript).to.be.null;
-        const deletedSummaries = await db.Summary.findAll({
+        void expect(silentTranscript).to.not.be.null;
+        const silentSummaries = await db.Summary.findAll({
           where: { transcriptId: silentTranscriptId },
         });
-        expect(deletedSummaries).to.have.lengthOf(0);
+        expect(silentSummaries).to.have.lengthOf(2);
+        const silentAiSummary = silentSummaries.find(
+          (s) => s.key === AI_MINUTES_SUMMARY_KEY,
+        );
+        expect(silentAiSummary?.markdown).to.equal(emptyMarkdown);
 
         // Real call with substantial AI Transcript preserves the transcript
         // and deletes only the empty AI minutes rows so it can re-sync.

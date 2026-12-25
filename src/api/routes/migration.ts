@@ -64,8 +64,8 @@ const SUBSTANTIAL_TRANSCRIPT_MIN_LENGTH = 100;
  * - For real calls that still have substantial sibling transcripts (e.g.
  *   AI Transcript / Meeting Summary), preserves the transcript and deletes only
  *   the empty AI minutes rows so recent calls can be re-synced automatically.
- * - For silent/short calls with no substantial sibling transcripts, deletes the
- *   transcript and all of its summaries.
+ * - For silent/short calls with no substantial sibling transcripts, leaves the
+ *   transcript and its summaries untouched.
  * - For non-empty AI minutes summaries, strips leftover AI disclaimers.
  */
 async function cleanupEmptyAiMinutesSummaries() {
@@ -111,11 +111,6 @@ async function cleanupEmptyAiMinutesSummaries() {
     }
   }
 
-  if (emptyAiTranscriptIds.length === 0 && summariesToUpdate.length === 0) {
-    return;
-  }
-
-  const transcriptsToDelete: string[] = [];
   const summaryRowsToDelete: Array<{ transcriptId: string; key: string }> = [];
 
   if (emptyAiTranscriptIds.length > 0) {
@@ -144,7 +139,6 @@ async function cleanupEmptyAiMinutesSummaries() {
       });
 
       if (!hasSubstantialSibling) {
-        transcriptsToDelete.push(transcriptId);
         continue;
       }
 
@@ -163,18 +157,11 @@ async function cleanupEmptyAiMinutesSummaries() {
     }
   }
 
-  await sequelize.transaction(async (transaction) => {
-    if (transcriptsToDelete.length > 0) {
-      await db.Summary.destroy({
-        where: { transcriptId: { [Op.in]: transcriptsToDelete } },
-        transaction,
-      });
-      await db.Transcript.destroy({
-        where: { id: { [Op.in]: transcriptsToDelete } },
-        transaction,
-      });
-    }
+  if (summaryRowsToDelete.length === 0 && summariesToUpdate.length === 0) {
+    return;
+  }
 
+  await sequelize.transaction(async (transaction) => {
     for (const { transcriptId, key } of summaryRowsToDelete) {
       await db.Summary.destroy({
         where: { transcriptId, key },
