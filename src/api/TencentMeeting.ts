@@ -2,7 +2,7 @@ import crypto from "crypto";
 import qs from "qs";
 import https from "https";
 import http from "http";
-import z, { TypeOf } from "zod";
+import z from "zod";
 import { internalServerError } from "./errors";
 import MeetingSlot from "./database/models/MeetingSlot";
 
@@ -264,7 +264,7 @@ const zMeetingRecord = z.object({
     )
     .optional(),
 });
-export type MeetingRecord = TypeOf<typeof zMeetingRecord>;
+export type MeetingRecord = z.infer<typeof zMeetingRecord>;
 
 /**
  * List all meeting recordings in the last N days. The max allowed date range is
@@ -314,7 +314,7 @@ const zOptionalFileAddresses = z
     }),
   )
   .optional();
-export type FileAddresses = TypeOf<typeof zOptionalFileAddresses>;
+export type FileAddresses = z.infer<typeof zOptionalFileAddresses>;
 
 const zKey2FileAddresses = z.object({
   // Formatted into DISPLAYED_SUMMARY_KEY and also archived raw.
@@ -327,7 +327,7 @@ const zKey2FileAddresses = z.object({
   ai_topic_minutes: zOptionalFileAddresses,
   ai_speaker_minutes: zOptionalFileAddresses,
 });
-export type Key2FileAddresses = TypeOf<typeof zKey2FileAddresses>;
+export type Key2FileAddresses = z.infer<typeof zKey2FileAddresses>;
 export const KEY2_FILE_ADDRESSES_KEYS = Object.keys(
   zKey2FileAddresses.shape,
 ) as ReadonlyArray<keyof Key2FileAddresses>;

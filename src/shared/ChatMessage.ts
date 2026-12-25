@@ -9,7 +9,7 @@ export const zChatMessage = z.object({
   updatedAt: zOptionalDateColumn,
   createdAt: zOptionalDateColumn,
 });
-export type ChatMessage = z.TypeOf<typeof zChatMessage>;
+export type ChatMessage = z.infer<typeof zChatMessage>;
 
 export const typedMessagePrefix = "【";
 export const oneOnOneMessagePrefix = "【一对一】";

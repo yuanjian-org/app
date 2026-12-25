@@ -8,7 +8,7 @@ import invariant from "./invariant";
 import moment from "moment";
 
 export const zAutoTaskId = z.enum(["study-comms", "study-handbook"]);
-export type AutoTaskId = z.TypeOf<typeof zAutoTaskId>;
+export type AutoTaskId = z.infer<typeof zAutoTaskId>;
 
 /**
  * There are two types of tasks:
@@ -34,7 +34,7 @@ export const zTask = z.object({
 
   updatedAt: zDateColumn,
 });
-export type Task = z.TypeOf<typeof zTask>;
+export type Task = z.infer<typeof zTask>;
 
 /**
  * @param assigneeState undefined if the user state is not loaded in frontend

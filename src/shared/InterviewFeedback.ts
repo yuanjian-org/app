@@ -14,16 +14,16 @@ export const zFeedbackDimension = z.object({
   score: z.number().nullish(),
   comment: z.string().nullish(),
 });
-export type FeedbackDimension = z.TypeOf<typeof zFeedbackDimension>;
+export type FeedbackDimension = z.infer<typeof zFeedbackDimension>;
 
 export const zFeedback = z.object({
   dimensions: z.array(zFeedbackDimension).optional(),
 });
-export type Feedback = z.TypeOf<typeof zFeedback>;
+export type Feedback = z.infer<typeof zFeedback>;
 
 export const zInterviewFeedback = zInterviewer.merge(
   z.object({
     feedback: zFeedback.nullable(),
   }),
 );
-export type InterviewFeedback = z.TypeOf<typeof zInterviewFeedback>;
+export type InterviewFeedback = z.infer<typeof zInterviewFeedback>;

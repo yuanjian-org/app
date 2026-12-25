@@ -12,4 +12,4 @@ export const zMentorBooking = z.object({
   updater: zMinUser.nullable(),
   createdAt: zOptionalDateColumn,
 });
-export type MentorBooking = z.TypeOf<typeof zMentorBooking>;
+export type MentorBooking = z.infer<typeof zMentorBooking>;

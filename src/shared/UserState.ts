@@ -25,4 +25,4 @@ export const zUserState = z.object({
   // The date when the user first agreed to join meetings using the website
   meetingConsentedAt: zDateColumn.optional(),
 });
-export type UserState = z.TypeOf<typeof zUserState>;
+export type UserState = z.infer<typeof zUserState>;

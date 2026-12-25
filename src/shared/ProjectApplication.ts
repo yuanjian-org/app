@@ -4,7 +4,7 @@ import { zMinUser } from "./User";
 export const zProjectApplicationStatus = z
   .enum(["已批准", "已拒绝"])
   .nullable();
-export type ProjectApplicationStatus = z.TypeOf<
+export type ProjectApplicationStatus = z.infer<
   typeof zProjectApplicationStatus
 >;
 
@@ -16,12 +16,12 @@ export const zProjectApplication = z.object({
   application: z.record(z.string(), z.any()),
 });
 
-export type ProjectApplication = z.TypeOf<typeof zProjectApplication>;
+export type ProjectApplication = z.infer<typeof zProjectApplication>;
 
 export const zProjectApplicationWithUser = zProjectApplication.extend({
   user: zMinUser,
 });
 
-export type ProjectApplicationWithUser = z.TypeOf<
+export type ProjectApplicationWithUser = z.infer<
   typeof zProjectApplicationWithUser
 >;

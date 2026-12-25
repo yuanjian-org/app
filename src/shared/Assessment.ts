@@ -6,6 +6,6 @@ export const zAssessment = z.object({
   createdAt: zOptionalDateColumn,
   summary: z.string().nullable(),
 });
-type Assessment = z.TypeOf<typeof zAssessment>;
+type Assessment = z.infer<typeof zAssessment>;
 
 export default Assessment;

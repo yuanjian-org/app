@@ -15,7 +15,7 @@ export const zInterview = z.object({
   decision: zFeedback.nullable(),
   feedbacks: z.array(zInterviewer),
 });
-export type Interview = z.TypeOf<typeof zInterview>;
+export type Interview = z.infer<typeof zInterview>;
 
 export const zInterviewWithGroup = zInterview.merge(
   z.object({

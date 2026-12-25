@@ -41,7 +41,7 @@ export const zStringUserProfile = z.object({
   擅长辅导领域: zStr,
 });
 
-export type StringUserProfile = z.TypeOf<typeof zStringUserProfile>;
+export type StringUserProfile = z.infer<typeof zStringUserProfile>;
 
 export const zUserProfile = zStringUserProfile.merge(
   z.object({
@@ -56,10 +56,10 @@ export const zUserProfile = zStringUserProfile.merge(
   }),
 );
 
-export type UserProfile = z.TypeOf<typeof zUserProfile>;
+export type UserProfile = z.infer<typeof zUserProfile>;
 
 export const zMinUserAndProfile = z.object({
   user: zMinUser,
   profile: zUserProfile,
 });
-export type MinUserAndProfile = z.TypeOf<typeof zMinUserAndProfile>;
+export type MinUserAndProfile = z.infer<typeof zMinUserAndProfile>;
