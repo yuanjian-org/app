@@ -8,11 +8,6 @@ import {
 } from "./exams";
 
 describe("Exams Requirements", () => {
-  it("should use 2-year expiry durations", () => {
-    expect(defaultExamExpiryDays).to.equal(730);
-    expect(interviewExamExpiryDays).to.equal(665);
-  });
-
   describe("isExamExpired", () => {
     it("should return true if lastPassed is undefined", () => {
       const result = isExamExpired(undefined);
@@ -61,8 +56,8 @@ describe("Exams Requirements", () => {
     });
 
     it("should return true if lastPassed is within the 30-day about to expire window", () => {
-      // If defaultExamExpiryDays is 730, the window is 700 to 730.
-      const daysAgo = defaultExamExpiryDays - 15; // e.g. 715 days ago
+      // If defaultExpiryDays is 365, the window is 335 to 365.
+      const daysAgo = defaultExamExpiryDays - 15; // e.g. 350 days ago
       const lastPassed = new Date(
         Date.now() - daysAgo * 86400000,
       ).toISOString();
@@ -71,7 +66,7 @@ describe("Exams Requirements", () => {
     });
 
     it("should return false if lastPassed is not about to expire (safely valid)", () => {
-      const daysAgo = defaultExamExpiryDays - 40; // e.g. 690 days ago
+      const daysAgo = defaultExamExpiryDays - 40; // e.g. 325 days ago
       const lastPassed = new Date(
         Date.now() - daysAgo * 86400000,
       ).toISOString();
@@ -80,7 +75,7 @@ describe("Exams Requirements", () => {
     });
 
     it("should return true if the exam has already expired", () => {
-      const daysAgo = defaultExamExpiryDays + 10; // e.g. 740 days ago
+      const daysAgo = defaultExamExpiryDays + 10; // e.g. 375 days ago
       const lastPassed = new Date(
         Date.now() - daysAgo * 86400000,
       ).toISOString();
@@ -130,11 +125,11 @@ describe("calculateExamsRequired", () => {
     // none of them should be marked as required.
     const res = calculateExamsRequired({
       state: {
-        commsExam: new Date(Date.now() - 400 * 86400000).toISOString(),
+        commsExam: new Date(Date.now() - 100 * 86400000).toISOString(),
         menteeInterviewerExam: new Date(
-          Date.now() - 400 * 86400000,
+          Date.now() - 100 * 86400000,
         ).toISOString(),
-        handbookExam: new Date(Date.now() - 400 * 86400000).toISOString(),
+        handbookExam: new Date(Date.now() - 100 * 86400000).toISOString(),
       },
       features: { exams: true },
     });

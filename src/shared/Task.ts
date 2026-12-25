@@ -71,7 +71,7 @@ export function getTaskMarkdown(
       const expiry = moment(examPassedAt).add(defaultExamExpiryDays, "days");
       const expired = expiry.isBefore(moment());
       return (
-        `${base}需每两年完成一次。你的上次评测结果**${expired ? "已" : "将"}于` +
+        `${base}需每年完成一次。你的上次评测结果**${expired ? "已" : "将"}于` +
         `${prettifyDate(expiry.toDate())}过期**。` +
         `为确保继续访问学生资料，请尽早完成评测。`
       );
