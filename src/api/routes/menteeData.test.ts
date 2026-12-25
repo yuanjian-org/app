@@ -8,7 +8,7 @@ import {
 } from "../../shared/applicationFields";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
-import { AI_MEETING_TRANSCRIPT_KEY, AI_MINUTES_SUMMARY_KEY } from "./summaries";
+import { AI_DS_MINUTES_KEY, AI_MEETING_TRANSCRIPT_KEY } from "./summaries";
 import {
   downloadMenteeDataImpl,
   downloadMenteeTranscriptsImpl,
@@ -160,7 +160,7 @@ describe("menteeData download functions", () => {
       await db.Summary.create(
         {
           transcriptId: transcript2Id,
-          key: AI_MINUTES_SUMMARY_KEY,
+          key: AI_DS_MINUTES_KEY,
           markdown: "Second meeting summary",
           initialLength: 100,
           deletedLength: 0,
@@ -182,7 +182,7 @@ describe("menteeData download functions", () => {
       await db.Summary.create(
         {
           transcriptId: transcript1Id,
-          key: AI_MINUTES_SUMMARY_KEY,
+          key: AI_DS_MINUTES_KEY,
           markdown: "First meeting summary",
           initialLength: 100,
           deletedLength: 0,
@@ -405,7 +405,7 @@ describe("menteeData download functions", () => {
       await db.Summary.create(
         {
           transcriptId: transcript1Id,
-          key: AI_MINUTES_SUMMARY_KEY,
+          key: AI_DS_MINUTES_KEY,
           markdown: "Meeting 1 summary.",
           initialLength: 50,
           deletedLength: 0,
@@ -428,7 +428,7 @@ describe("menteeData download functions", () => {
       await db.Summary.create(
         {
           transcriptId: transcript2Id,
-          key: AI_MINUTES_SUMMARY_KEY,
+          key: AI_DS_MINUTES_KEY,
           markdown: "Meeting 2 summary for fallback.",
           initialLength: 50,
           deletedLength: 0,
@@ -559,7 +559,7 @@ describe("menteeData download functions", () => {
       await db.Summary.create(
         {
           transcriptId,
-          key: AI_MINUTES_SUMMARY_KEY,
+          key: AI_DS_MINUTES_KEY,
           markdown,
           initialLength: markdown.length,
           deletedLength: 0,

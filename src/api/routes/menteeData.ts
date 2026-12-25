@@ -4,7 +4,7 @@ import { z } from "zod";
 import db from "../database/db";
 import { notFoundError } from "../errors";
 import sequelize from "../database/sequelize";
-import { AI_MEETING_TRANSCRIPT_KEY, AI_MINUTES_SUMMARY_KEY } from "./summaries";
+import { AI_DS_MINUTES_KEY, AI_MEETING_TRANSCRIPT_KEY } from "./summaries";
 import archiver from "archiver";
 import { Op, Transaction } from "sequelize";
 import { getAnonymousId } from "../../shared/getAnonymousId";
@@ -295,8 +295,8 @@ async function fetchMentorshipTextFiles(
 ) {
   const summaryKeys =
     contentType === "summaries"
-      ? [AI_MINUTES_SUMMARY_KEY]
-      : [AI_MEETING_TRANSCRIPT_KEY, AI_MINUTES_SUMMARY_KEY];
+      ? [AI_DS_MINUTES_KEY]
+      : [AI_MEETING_TRANSCRIPT_KEY, AI_DS_MINUTES_KEY];
 
   const mentorships = await db.Mentorship.findAll({
     where: { menteeId: userId },
@@ -344,7 +344,7 @@ async function fetchMentorshipTextFiles(
       .filter((transcript) => transcript.summaries.length > 0)
       .map((transcript) => {
         const summary =
-          transcript.summaries.find((s) => s.key === AI_MINUTES_SUMMARY_KEY) ||
+          transcript.summaries.find((s) => s.key === AI_DS_MINUTES_KEY) ||
           transcript.summaries[0];
         return {
           mentorshipId: mentorship.id,
@@ -377,7 +377,7 @@ async function fetchMentorshipTextFiles(
           (s) => s.key === AI_MEETING_TRANSCRIPT_KEY && s.markdown,
         );
         const fallbackSummary = transcript.summaries.find(
-          (s) => s.key === AI_MINUTES_SUMMARY_KEY && s.markdown,
+          (s) => s.key === AI_DS_MINUTES_KEY && s.markdown,
         );
         const selected = rawTranscript || fallbackSummary;
         if (selected) {
@@ -388,7 +388,7 @@ async function fetchMentorshipTextFiles(
         }
       } else {
         const summary = transcript.summaries.find(
-          (s) => s.key === AI_MINUTES_SUMMARY_KEY && s.markdown,
+          (s) => s.key === AI_DS_MINUTES_KEY && s.markdown,
         );
         if (summary) {
           meetingsWithContent.push({

@@ -8,7 +8,7 @@ import { DateColumn } from "../../shared/DateColumn";
 import db from "../database/db";
 import createKudos from "./kudosInternal";
 import { saveSummaryIfNotExistImpl } from "./saveSummary";
-import { AI_MINUTES_SUMMARY_KEY } from "./summaries";
+import { AI_DS_MINUTES_KEY } from "./summaries";
 import { createChatMessage, findOrCreateRoom } from "./chatsInternal";
 import User from "../../shared/User";
 import { createCalibration } from "./calibrations";
@@ -279,7 +279,7 @@ async function generateSummaries(groupId: string, t: Transaction) {
       groupId,
       summary.startedAt,
       summary.endedAt,
-      AI_MINUTES_SUMMARY_KEY,
+      AI_DS_MINUTES_KEY,
       summary.md,
       t,
     );
