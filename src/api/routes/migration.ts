@@ -1,5 +1,9 @@
+import moment from "moment";
 import { Op } from "sequelize";
 import { Sequelize } from "sequelize-typescript";
+import { isExamAboutToExpire } from "../../shared/exams";
+import { AutoTaskId } from "../../shared/Task";
+import { UserState } from "../../shared/UserState";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
 import meetingSequelize from "../database/meetingSequelize";
@@ -71,6 +75,13 @@ type SingleRestoreOutcome =
 let activeAiMinutesRestore: Promise<RestoreAiMinutesResult | null> | null =
   null;
 
+type ExamAutoTaskStateKey = keyof Pick<UserState, "commsExam" | "handbookExam">;
+
+const AUTO_TASK_EXAM_FIELD: Record<AutoTaskId, ExamAutoTaskStateKey> = {
+  "study-comms": "commsExam",
+  "study-handbook": "handbookExam",
+};
+
 export default router({
   // TODO: Should we require an Admin auth token separate from integration
   // token?
@@ -98,6 +109,7 @@ async function migrateData(options: MigrateDatabaseOptions) {
   console.log("Migrating DB data...");
 
   await renameDisplayedSummaryKey();
+  await completePassedExamAutoTasks();
   if (options.runRestoreInBackground) {
     void triggerRestoreOriginalAiMinutesInBackground();
   } else {
@@ -518,5 +530,64 @@ async function renameDisplayedSummaryKey() {
       `,
       { replacements, transaction },
     );
+  });
+}
+
+/**
+ * Marks pending exam deadline auto tasks (`study-comms`, `study-handbook`) as
+ * complete when the assignee's `user.state` shows the corresponding exam was
+ * passed recently (neither expired nor about to expire).
+ */
+export async function completePassedExamAutoTasks() {
+  if (!(await hasTables(["Tasks", "users"]))) {
+    return;
+  }
+
+  const autoTaskIds = Object.keys(AUTO_TASK_EXAM_FIELD) as AutoTaskId[];
+
+  await sequelize.transaction(async (transaction) => {
+    const pendingTasks = await db.Task.findAll({
+      where: {
+        done: false,
+        creatorId: null,
+        autoTaskId: { [Op.in]: autoTaskIds },
+      },
+      attributes: ["id", "autoTaskId"],
+      include: [
+        {
+          association: "assignee",
+          attributes: ["id", "state"],
+          required: true,
+        },
+      ],
+      transaction,
+    });
+
+    const taskIdsToComplete: number[] = [];
+    for (const task of pendingTasks) {
+      if (!task.autoTaskId || !(task.autoTaskId in AUTO_TASK_EXAM_FIELD)) {
+        continue;
+      }
+      const examField = AUTO_TASK_EXAM_FIELD[task.autoTaskId as AutoTaskId];
+      const examPassedAt = task.assignee.state?.[examField];
+      if (
+        examPassedAt &&
+        moment(examPassedAt).isValid() &&
+        !isExamAboutToExpire(examPassedAt)
+      ) {
+        taskIdsToComplete.push(task.id);
+      }
+    }
+
+    if (taskIdsToComplete.length > 0) {
+      console.log(
+        `Marking ${taskIdsToComplete.length} passed exam auto task(s) ` +
+          "as complete...",
+      );
+      await db.Task.update(
+        { done: true },
+        { where: { id: { [Op.in]: taskIdsToComplete } }, transaction },
+      );
+    }
   });
 }
