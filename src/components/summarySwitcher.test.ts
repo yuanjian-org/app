@@ -5,11 +5,7 @@ import {
   shouldActivateSummarySwitcherKey,
   SUMMARY_SWITCHER_HOLD_KEY,
 } from "components/summarySwitcher";
-import {
-  DISPLAYED_SUMMARY_KEY,
-  DUMMY_SUMMARY_KEY,
-  Summary,
-} from "shared/Summary";
+import { DISPLAYED_SUMMARY_KEY, Summary } from "shared/Summary";
 
 function makeSummary(key: string): Summary {
   const markdown = `content for ${key}`;
@@ -24,9 +20,8 @@ function makeSummary(key: string): Summary {
 
 describe("summarySwitcher helpers", () => {
   describe("isArchivedSummaryKey", () => {
-    it("returns false for displayed, dummy, or empty keys", () => {
+    it("returns false for displayed or empty keys", () => {
       void expect(isArchivedSummaryKey(DISPLAYED_SUMMARY_KEY)).to.be.false;
-      void expect(isArchivedSummaryKey(DUMMY_SUMMARY_KEY)).to.be.false;
       void expect(isArchivedSummaryKey("")).to.be.false;
       void expect(isArchivedSummaryKey(null)).to.be.false;
       void expect(isArchivedSummaryKey(undefined)).to.be.false;
@@ -97,42 +92,61 @@ describe("summarySwitcher helpers", () => {
     const aiDs = makeSummary("ai_ds_minutes");
     const aiMinutes = makeSummary("ai_minutes");
 
+    it("returns null while summaries are loading", () => {
+      const summary = selectDisplayedSummary(
+        undefined,
+        [aiDs],
+        "ai_ds_minutes",
+        true,
+      );
+      void expect(summary).to.be.null;
+    });
+
     it("ignores archived summaries and requestedKey for non-UserAdmin", () => {
-      const { availableSummaries, summary } = selectDisplayedSummary(
+      const summary = selectDisplayedSummary(
         [displayed],
         [aiDs, aiMinutes],
         "ai_minutes",
         false,
       );
-      expect(availableSummaries?.map((s) => s.key)).to.deep.equal([
-        DISPLAYED_SUMMARY_KEY,
-      ]);
       expect(summary?.key).to.equal(DISPLAYED_SUMMARY_KEY);
     });
 
     it("selects requested archived summary for UserAdmin", () => {
-      const { availableSummaries, summary } = selectDisplayedSummary(
+      const summary = selectDisplayedSummary(
         [displayed],
         [aiDs, aiMinutes],
         "ai_minutes",
         true,
       );
-      expect(availableSummaries?.map((s) => s.key)).to.deep.equal([
-        DISPLAYED_SUMMARY_KEY,
-        "ai_ds_minutes",
-        "ai_minutes",
-      ]);
       expect(summary?.key).to.equal("ai_minutes");
     });
 
     it("falls back to displayed summary when requestedKey is missing", () => {
-      const { summary } = selectDisplayedSummary(
+      const summary = selectDisplayedSummary(
         [displayed],
         [aiDs],
         "ai_meeting_transcripts",
         true,
       );
       expect(summary?.key).to.equal(DISPLAYED_SUMMARY_KEY);
+    });
+
+    it("returns null when no displayed summary exists", () => {
+      void expect(selectDisplayedSummary([], [aiDs], "", false)).to.be.null;
+      void expect(selectDisplayedSummary([], [aiDs], "", true)).to.be.null;
+      void expect(selectDisplayedSummary([], [aiDs], "ai_minutes", true)).to.be
+        .null;
+    });
+
+    it("selects requested archived summary when displayed is empty", () => {
+      const summary = selectDisplayedSummary(
+        [],
+        [aiDs, aiMinutes],
+        "ai_minutes",
+        true,
+      );
+      expect(summary?.key).to.equal("ai_minutes");
     });
   });
 });

@@ -23,7 +23,6 @@ import {
 import {
   computeDeletion,
   DISPLAYED_SUMMARY_KEY,
-  DUMMY_SUMMARY_KEY,
   Summary,
   zSummary,
 } from "../../shared/Summary";
@@ -106,19 +105,7 @@ export async function listImpl(
     transaction,
   });
 
-  // If no displayed summary is found, return a dummy summary.
-  const dummyMarkdown = "无会议纪要";
-  return s
-    ? [s]
-    : [
-        {
-          transcriptId,
-          key: DUMMY_SUMMARY_KEY,
-          markdown: dummyMarkdown,
-          initialLength: dummyMarkdown.length,
-          deletedLength: 0,
-        },
-      ];
+  return s ? [s] : [];
 }
 
 const listArchived = procedure

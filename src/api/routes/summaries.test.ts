@@ -187,6 +187,30 @@ describe("summaries", () => {
       expect(result[0].markdown).to.equal(summaryMarkdown);
     });
 
+    it("returns an empty array when no displayed summary exists", async () => {
+      const me = await createTestUser(["MentorshipAdmin"]);
+      const group = await createTestGroup();
+      await db.GroupUser.create(
+        { userId: me.id, groupId: group.id },
+        { transaction },
+      );
+      const transcript = await createTestTranscript(group.id);
+      await db.Summary.create(
+        {
+          transcriptId: transcript.id,
+          key: "ai_minutes",
+          markdown: "archived only",
+          initialLength: 13,
+          deletedLength: 0,
+        },
+        { transaction },
+      );
+
+      const result = await listImpl(me, transcript.id, transaction);
+
+      expect(result).to.deep.equal([]);
+    });
+
     it("should throw error if user has no permission to access group history", async () => {
       const me = await createTestUser(["Volunteer"]);
       const group = await createTestGroup(false);
