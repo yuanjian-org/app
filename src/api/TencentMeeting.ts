@@ -328,6 +328,9 @@ const zKey2FileAddresses = z.object({
   ai_speaker_minutes: zOptionalFileAddresses,
 });
 export type Key2FileAddresses = TypeOf<typeof zKey2FileAddresses>;
+export const KEY2_FILE_ADDRESSES_KEYS = Object.keys(
+  zKey2FileAddresses.shape,
+) as ReadonlyArray<keyof Key2FileAddresses>;
 
 /**
  * Get record file download URLs given a meeting record id retrieved from

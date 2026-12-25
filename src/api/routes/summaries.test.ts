@@ -10,7 +10,12 @@ import crypto from "crypto";
 import { Transaction } from "sequelize";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
-import { listImpl, updateImpl, DISPLAYED_SUMMARY_KEY } from "./summaries";
+import {
+  listArchivedImpl,
+  listImpl,
+  updateImpl,
+  DISPLAYED_SUMMARY_KEY,
+} from "./summaries";
 
 import User from "../../shared/User";
 
@@ -179,6 +184,7 @@ describe("summaries", () => {
       expect(result).to.have.lengthOf(1);
       expect(result[0].transcriptId).to.equal(transcript.id);
       expect(result[0].key).to.equal(DISPLAYED_SUMMARY_KEY);
+      expect(DISPLAYED_SUMMARY_KEY).to.equal("displayed");
       expect(result[0].markdown).to.equal(summaryMarkdown);
     });
 
@@ -193,6 +199,92 @@ describe("summaries", () => {
         expect.fail("Expected error to be thrown");
       } catch (error: any) {
         expect(error.message).to.contain("没有权限访问分组");
+      }
+    });
+  });
+
+  describe("listArchivedImpl", () => {
+    it("returns Key2FileAddresses summaries in order for UserAdmin", async () => {
+      const me = await createTestUser(["UserAdmin"]);
+      const group = await createTestGroup(false);
+      await db.GroupUser.create(
+        { userId: me.id, groupId: group.id },
+        { transaction },
+      );
+      const transcript = await createTestTranscript(group.id);
+
+      await db.Summary.bulkCreate(
+        [
+          {
+            transcriptId: transcript.id,
+            key: DISPLAYED_SUMMARY_KEY,
+            markdown: "displayed text",
+            initialLength: 14,
+            deletedLength: 0,
+          },
+          {
+            transcriptId: transcript.id,
+            key: "meeting_summary",
+            markdown: "meeting summary text",
+            initialLength: 20,
+            deletedLength: 0,
+          },
+          {
+            transcriptId: transcript.id,
+            key: "ai_ds_minutes",
+            markdown: "raw ds text",
+            initialLength: 11,
+            deletedLength: 0,
+          },
+          {
+            transcriptId: transcript.id,
+            key: "ai_minutes",
+            markdown: "raw ai text",
+            initialLength: 11,
+            deletedLength: 0,
+          },
+          {
+            transcriptId: transcript.id,
+            key: "unknown_key",
+            markdown: "should be ignored",
+            initialLength: 17,
+            deletedLength: 0,
+          },
+        ],
+        { transaction },
+      );
+
+      const result = await listArchivedImpl(me, transcript.id, transaction);
+      expect(result.map((s) => s.key)).to.deep.equal([
+        "ai_ds_minutes",
+        "ai_minutes",
+        "meeting_summary",
+      ]);
+    });
+
+    it("rejects non-UserAdmin users even with group history access", async () => {
+      const me = await createTestUser(["GroupAdmin"]);
+      const group = await createTestGroup(true);
+      const transcript = await createTestTranscript(group.id);
+
+      try {
+        await listArchivedImpl(me, transcript.id, transaction);
+        expect.fail("Expected error to be thrown");
+      } catch (error: unknown) {
+        expect((error as Error).message).to.contain("没有权限访问会议纪要");
+      }
+    });
+
+    it("rejects UserAdmin without group history access", async () => {
+      const me = await createTestUser(["UserAdmin"]);
+      const group = await createTestGroup(false);
+      const transcript = await createTestTranscript(group.id);
+
+      try {
+        await listArchivedImpl(me, transcript.id, transaction);
+        expect.fail("Expected error to be thrown");
+      } catch (error: unknown) {
+        expect((error as Error).message).to.contain("没有权限访问分组");
       }
     });
   });

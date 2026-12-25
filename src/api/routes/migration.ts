@@ -52,7 +52,7 @@ async function migrateData() {
 }
 
 const LEGACY_SUMMARY_KEY_RENAMES: ReadonlyArray<
-  readonly [string, keyof Key2FileAddresses]
+  readonly [string, keyof Key2FileAddresses | typeof DISPLAYED_SUMMARY_KEY]
 > = [
   ["智能纪要", "ai_minutes"],
   ["AI Transcript", "ai_meeting_transcripts"],
@@ -60,6 +60,7 @@ const LEGACY_SUMMARY_KEY_RENAMES: ReadonlyArray<
   ["AI Topic Minutes", "ai_topic_minutes"],
   ["AI Speaker Minutes", "ai_speaker_minutes"],
   ["AI DS Minutes", "ai_ds_minutes"],
+  ["Displayed Summary", DISPLAYED_SUMMARY_KEY],
 ];
 
 // Keep HTTP deploy migrations comfortably under nginx's 60s proxy timeout.
@@ -83,8 +84,9 @@ async function hasTables(names: string[]): Promise<boolean> {
 }
 
 /**
- * Renames legacy summary keys in `"Summaries"` to their original Tencent
- * Meeting API field names (e.g. `"AI DS Minutes"` -> `"ai_ds_minutes"`).
+ * Renames legacy summary keys in `"Summaries"` to their canonical keys
+ * (e.g. `"AI DS Minutes"` -> `"ai_ds_minutes"`,
+ * `"Displayed Summary"` -> `"displayed"`).
  */
 async function renameLegacySummaryKeys() {
   if (!(await hasTables(["Summaries"]))) {
