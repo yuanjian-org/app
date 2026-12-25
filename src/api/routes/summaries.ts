@@ -278,10 +278,23 @@ export async function saveSummariesIfNotExist(
   }
 }
 
+function redactUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return url.split(/[?#]/)[0];
+  }
+}
+
 export async function downloadUrl(url: string): Promise<string> {
+  // Rely on Axios's default JSON parsing so unexpected HTTP 200 JSON error
+  // payloads fail the string check instead of being stored as markdown.
   const { data } = await axios.get<unknown>(url);
   if (typeof data !== "string") {
-    throw new Error(`Expected string response from ${url}, got ${typeof data}`);
+    throw new Error(
+      `Expected string response from ${redactUrl(url)}, got ${typeof data}`,
+    );
   }
   return data;
 }
@@ -297,7 +310,16 @@ export async function downloadSummaries(transaction?: Transaction) {
   const errors: unknown[] = [];
 
   for (const tmUserId of await getTmUserIds()) {
-    const readyRecords = (await listRecords(tmUserId)).filter(
+    let records: MeetingRecord[];
+    try {
+      records = await listRecords(tmUserId);
+    } catch (err) {
+      console.error(`Failed to list records for tmUserId ${tmUserId}:`, err);
+      errors.push(err);
+      continue;
+    }
+
+    const readyRecords = records.filter(
       // Only interested in meetings that are ready to download.
       (record) => record.state === 3 && Boolean(record.record_files?.length),
     );
@@ -306,10 +328,12 @@ export async function downloadSummaries(transaction?: Transaction) {
         limit(() => processRecord(record, tmUserId, transaction)),
       ),
     );
-    for (const result of results) {
+    for (const [idx, result] of results.entries()) {
       if (result.status === "rejected") {
+        const record = readyRecords[idx];
         console.error(
-          `Failed to process meeting record for tmUserId ${tmUserId}:`,
+          `Failed to process meeting_id ${record.meeting_id} ` +
+            `record_id ${record.meeting_record_id} for tmUserId ${tmUserId}:`,
           result.reason,
         );
         errors.push(result.reason);
@@ -319,7 +343,8 @@ export async function downloadSummaries(transaction?: Transaction) {
 
   if (errors.length > 0) {
     throw new Error(
-      `Failed to process ${errors.length} meeting record(s): ${errors[0]}`,
+      `Failed to download summaries (${errors.length} error(s)): ${errors[0]}`,
+      { cause: errors[0] },
     );
   }
 }
@@ -386,16 +411,34 @@ export async function processRecord(
     return;
   }
 
+  const fileErrors: unknown[] = [];
   for (const file of record.record_files) {
-    await processRecordFile({
-      groupId: history.groupId,
-      meetingRecordId: record.meeting_record_id,
-      transcriptId: file.record_file_id,
-      startedAt,
-      endedAt,
-      tmUserId,
-      transaction,
-    });
+    try {
+      await processRecordFile({
+        groupId: history.groupId,
+        meetingRecordId: record.meeting_record_id,
+        transcriptId: file.record_file_id,
+        startedAt,
+        endedAt,
+        tmUserId,
+        transaction,
+      });
+    } catch (err) {
+      console.error(
+        `Failed to process record_id ${record.meeting_record_id} ` +
+          `record_file_id ${file.record_file_id}:`,
+        err,
+      );
+      fileErrors.push(err);
+    }
+  }
+
+  if (fileErrors.length > 0) {
+    throw new Error(
+      `Failed to process ${fileErrors.length} file(s) for ` +
+        `record_id ${record.meeting_record_id}: ${fileErrors[0]}`,
+      { cause: fileErrors[0] },
+    );
   }
 }
 
@@ -472,7 +515,8 @@ async function processRecordFile({
 
   // Download remaining missing raw Tencent exports using their API field names
   // directly as summary keys. Catch per-export failures so the displayed
-  // summary and all succeeding exports are still persisted.
+  // summary and all succeeding exports are still persisted before rethrowing.
+  const downloadErrors: unknown[] = [];
   for (const key of KEY2_FILE_ADDRESSES_KEYS) {
     if (existingKeys.has(key)) continue;
     const url = resolveTxtUrl(key);
@@ -490,6 +534,7 @@ async function processRecordFile({
       summariesToSave.push({ key, markdown });
     } catch (err) {
       console.warn(`Failed to download ${logIds(key)}:`, err);
+      downloadErrors.push(err);
     }
   }
 
@@ -498,4 +543,12 @@ async function processRecordFile({
     summariesToSave,
     transaction,
   );
+
+  if (downloadErrors.length > 0) {
+    throw new Error(
+      `Failed to download ${downloadErrors.length} export(s) for ` +
+        `transcript ${transcriptId}: ${downloadErrors[0]}`,
+      { cause: downloadErrors[0] },
+    );
+  }
 }
