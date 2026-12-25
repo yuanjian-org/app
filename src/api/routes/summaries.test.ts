@@ -10,7 +10,13 @@ import crypto from "crypto";
 import { Transaction } from "sequelize";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
-import { listImpl, updateImpl, AI_MINUTES_SUMMARY_KEY } from "./summaries";
+import {
+  listImpl,
+  updateImpl,
+  AI_DS_MINUTES_KEY,
+  AI_MEETING_TRANSCRIPT_KEY,
+  AI_MINUTES_SUMMARY_KEY,
+} from "./summaries";
 
 import User from "../../shared/User";
 
@@ -407,5 +413,283 @@ describe("downloadSummaries functions", () => {
     void expect(res).to.not.be.null;
     expect(res).to.include("Some important points.");
     expect(res).to.include("Speaker 1");
+  });
+
+  it("processRecord waits before falling back to ai_ds_minutes", async () => {
+    const group = await db.Group.create(
+      { name: "Recent Fallback Group", public: true },
+      { transaction },
+    );
+    const now = Date.now();
+    const record = {
+      meeting_id: "m-recent-1",
+      meeting_record_id: "mr-recent-1",
+      state: 3,
+      record_files: [
+        {
+          record_file_id: "file-recent-1",
+          record_start_time: now - 60 * 60 * 1000,
+          record_end_time: now - 5 * 60 * 1000, // 5 min ago (< 2 hours)
+        },
+      ],
+    };
+
+    sinon.stub(db.MeetingHistory, "findOne").resolves({
+      groupId: group.id,
+    } as Awaited<ReturnType<typeof db.MeetingHistory.findOne>>);
+    sinon.stub(tencentMeetingModule, "getSpeakerStats").resolves([]);
+    sinon.stub(tencentMeetingModule, "getKey2FileAddresses").resolves({
+      ai_minutes: [
+        { file_type: "txt", download_address: "http://example.com/ai" },
+      ],
+      ai_ds_minutes: [
+        { file_type: "txt", download_address: "http://example.com/ds" },
+      ],
+    });
+
+    const placeholder =
+      "会议摘要\n\n\n\n会议待办\n\n暂无会议待办\n\n内容由 AI 生成，仅供参考";
+    const axiosStub = sinon.stub(axios, "get");
+    axiosStub.withArgs("http://example.com/ai").resolves({ data: placeholder });
+    axiosStub
+      .withArgs("http://example.com/ds")
+      .resolves({ data: "会议摘要\n\nDS summary content." });
+
+    const saveStub = sinon.stub(saveSummaryModule, "saveSummaryIfNotExist");
+    const descs: summariesModule.SummaryDescriptor[] = [];
+    await summariesModule.processRecord(record, "h1", descs);
+
+    void expect(saveStub.called).to.be.false;
+    expect(descs).to.have.lengthOf(0);
+  });
+
+  it("processRecord falls back to ai_ds_minutes after 2 hours", async () => {
+    const group = await db.Group.create(
+      { name: "Old Fallback Group", public: true },
+      { transaction },
+    );
+    const now = Date.now();
+    const record = {
+      meeting_id: "m-old-1",
+      meeting_record_id: "mr-old-1",
+      state: 3,
+      record_files: [
+        {
+          record_file_id: "file-old-1",
+          record_start_time: now - 4 * 60 * 60 * 1000,
+          record_end_time: now - 3 * 60 * 60 * 1000, // 3 hours ago
+        },
+      ],
+    };
+
+    sinon.stub(db.MeetingHistory, "findOne").resolves({
+      groupId: group.id,
+    } as Awaited<ReturnType<typeof db.MeetingHistory.findOne>>);
+    sinon
+      .stub(tencentMeetingModule, "getSpeakerStats")
+      .resolves([{ speakerName: "林志", totalTime: 49 }]);
+    sinon.stub(tencentMeetingModule, "getKey2FileAddresses").resolves({
+      ai_minutes: [
+        { file_type: "txt", download_address: "http://example.com/ai" },
+      ],
+      ai_ds_minutes: [
+        { file_type: "txt", download_address: "http://example.com/ds" },
+      ],
+    });
+
+    const placeholder =
+      "会议摘要\n\n\n\n会议待办\n\n暂无会议待办\n\n内容由 AI 生成，仅供参考";
+    const axiosStub = sinon.stub(axios, "get");
+    axiosStub.withArgs("http://example.com/ai").resolves({ data: placeholder });
+    axiosStub
+      .withArgs("http://example.com/ds")
+      .resolves({ data: "会议摘要\n\n• 职场建议\n\n - 提升沟通效率。" });
+
+    const saveStub = sinon
+      .stub(saveSummaryModule, "saveSummaryIfNotExist")
+      .resolves();
+    sinon.stub(saveSummaryModule, "hasSummary").resolves(false);
+
+    const descs: summariesModule.SummaryDescriptor[] = [];
+    await summariesModule.processRecord(record, "h1", descs);
+
+    void expect(saveStub.calledOnce).to.be.true;
+    const [savedDesc, savedMarkdown] = saveStub.firstCall.args;
+    expect(savedDesc.key).to.equal(AI_MINUTES_SUMMARY_KEY);
+    expect(savedMarkdown).to.include("林志：49");
+    expect(savedMarkdown).to.include("**职场建议**");
+    expect(savedMarkdown).to.include("- 提升沟通效率。");
+  });
+
+  it("backfillMissingAiMinutesSummaries recovers old transcripts", async () => {
+    const group = await db.Group.create(
+      { name: "Backfill Group", public: true },
+      { transaction },
+    );
+    const now = Date.now();
+    const twentyDaysAgo = new Date(now - 20 * 86400000);
+    const twelveDaysAgo = new Date(now - 12 * 86400000);
+    const tidNormal = `bf-normal-${crypto.randomUUID()}`;
+    const tidDsFallback = `bf-ds-${crypto.randomUUID()}`;
+    const tidSilent = `bf-silent-${crypto.randomUUID()}`;
+    const tidComplete = `bf-complete-${crypto.randomUUID()}`;
+
+    await db.Transcript.bulkCreate(
+      [
+        {
+          id: tidNormal,
+          groupId: group.id,
+          startedAt: twentyDaysAgo,
+          endedAt: new Date(twentyDaysAgo.getTime() + 60 * 60000),
+        },
+        {
+          id: tidDsFallback,
+          groupId: group.id,
+          startedAt: twelveDaysAgo,
+          endedAt: new Date(twelveDaysAgo.getTime() + 60 * 60000),
+        },
+        {
+          id: tidSilent,
+          groupId: group.id,
+          startedAt: twelveDaysAgo,
+          endedAt: new Date(twelveDaysAgo.getTime() + 60000),
+        },
+        {
+          id: tidComplete,
+          groupId: group.id,
+          startedAt: twelveDaysAgo,
+          endedAt: new Date(twelveDaysAgo.getTime() + 60 * 60000),
+        },
+      ],
+      { transaction },
+    );
+
+    const longTranscript = "对话内容测试。".repeat(30);
+    await db.Summary.bulkCreate(
+      [
+        {
+          transcriptId: tidNormal,
+          key: AI_MEETING_TRANSCRIPT_KEY,
+          markdown: longTranscript,
+          initialLength: longTranscript.length,
+          deletedLength: 0,
+        },
+        {
+          transcriptId: tidDsFallback,
+          key: AI_MEETING_TRANSCRIPT_KEY,
+          markdown: longTranscript,
+          initialLength: longTranscript.length,
+          deletedLength: 0,
+        },
+        {
+          transcriptId: tidSilent,
+          key: AI_MEETING_TRANSCRIPT_KEY,
+          markdown: "short",
+          initialLength: 5,
+          deletedLength: 0,
+        },
+        {
+          transcriptId: tidComplete,
+          key: AI_MEETING_TRANSCRIPT_KEY,
+          markdown: longTranscript,
+          initialLength: longTranscript.length,
+          deletedLength: 0,
+        },
+        {
+          transcriptId: tidComplete,
+          key: AI_MINUTES_SUMMARY_KEY,
+          markdown: "### 会议摘要\n\n已有摘要",
+          initialLength: 14,
+          deletedLength: 0,
+        },
+      ],
+      { transaction },
+    );
+
+    sinon.stub(tencentMeetingModule, "getTmUserIds").resolves(["h1", "h2"]);
+
+    const getAddrsStub = sinon.stub(
+      tencentMeetingModule,
+      "getKey2FileAddresses",
+    );
+    // tidNormal belongs to h2 (h1 fails, h2 succeeds)
+    getAddrsStub.withArgs(tidNormal, "h1").rejects(new Error("no permission"));
+    getAddrsStub.withArgs(tidNormal, "h2").resolves({
+      ai_minutes: [
+        { file_type: "txt", download_address: "http://example.com/n-ai" },
+      ],
+      ai_ds_minutes: [
+        { file_type: "txt", download_address: "http://example.com/n-ds" },
+      ],
+    });
+    // tidDsFallback belongs to h1, ai_minutes empty, ai_ds_minutes populated
+    getAddrsStub.withArgs(tidDsFallback, "h1").resolves({
+      ai_minutes: [
+        { file_type: "txt", download_address: "http://example.com/d-ai" },
+      ],
+      ai_ds_minutes: [
+        { file_type: "txt", download_address: "http://example.com/d-ds" },
+      ],
+    });
+
+    const getStatsStub = sinon.stub(tencentMeetingModule, "getSpeakerStats");
+    getStatsStub
+      .withArgs(tidNormal, "h2")
+      .resolves([{ speakerName: "Cindy", totalTime: 34 }]);
+    getStatsStub
+      .withArgs(tidDsFallback, "h1")
+      .resolves([{ speakerName: "林志", totalTime: 49 }]);
+
+    const placeholder =
+      "会议摘要\n\n\n\n会议待办\n\n暂无会议待办\n\n内容由 AI 生成，仅供参考";
+    const axiosStub = sinon.stub(axios, "get");
+    axiosStub
+      .withArgs("http://example.com/n-ai")
+      .resolves({ data: "会议摘要\n\n托福讨论\n分享了听力进步。" });
+    axiosStub
+      .withArgs("http://example.com/d-ai")
+      .resolves({ data: placeholder });
+    axiosStub
+      .withArgs("http://example.com/d-ds")
+      .resolves({ data: "会议摘要\n\n本次交流围绕职场建议展开。" });
+
+    const saved = new Map<string, string>();
+    sinon
+      .stub(saveSummaryModule, "saveSummaryIfNotExist")
+      .callsFake((desc, md) => {
+        saved.set(`${desc.transcriptId}:${desc.key}`, md);
+        return Promise.resolve();
+      });
+    sinon.stub(saveSummaryModule, "hasSummary").resolves(false);
+
+    const descs: summariesModule.SummaryDescriptor[] = [];
+    await summariesModule.backfillMissingAiMinutesSummaries(descs, transaction);
+
+    // Recovered both real transcripts; silent and already-complete ignored.
+    expect(saved.has(`${tidNormal}:${AI_MINUTES_SUMMARY_KEY}`)).to.equal(true);
+    expect(saved.get(`${tidNormal}:${AI_MINUTES_SUMMARY_KEY}`)).to.include(
+      "Cindy：34",
+    );
+    expect(saved.get(`${tidNormal}:${AI_MINUTES_SUMMARY_KEY}`)).to.include(
+      "分享了听力进步。",
+    );
+
+    expect(saved.has(`${tidDsFallback}:${AI_MINUTES_SUMMARY_KEY}`)).to.equal(
+      true,
+    );
+    expect(saved.get(`${tidDsFallback}:${AI_MINUTES_SUMMARY_KEY}`)).to.include(
+      "本次交流围绕职场建议展开。",
+    );
+
+    void expect(getAddrsStub.calledWith(tidSilent, sinon.match.any)).to.be
+      .false;
+    void expect(getAddrsStub.calledWith(tidComplete, sinon.match.any)).to.be
+      .false;
+
+    // Missing sibling AI DS Minutes were also enqueued for recovered calls.
+    const dsQueued = descs
+      .filter((d) => d.key === AI_DS_MINUTES_KEY)
+      .map((d) => d.transcriptId);
+    expect(dsQueued).to.have.members([tidNormal, tidDsFallback]);
   });
 });

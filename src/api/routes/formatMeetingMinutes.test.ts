@@ -1,6 +1,7 @@
 import { expect } from "chai";
 import formatMeetingMinutes, {
   cleanFormattedAiMinutes,
+  formatDsMeetingMinutes,
 } from "./formatMeetingMinutes";
 
 describe("formatMeetingMinutes", () => {
@@ -260,5 +261,86 @@ describe("cleanFormattedAiMinutes", () => {
   it("should leave clean summaries untouched", () => {
     const input = "简要讨论了学习计划";
     expect(cleanFormattedAiMinutes(input)).is.equal(input);
+  });
+});
+
+describe("formatDsMeetingMinutes", () => {
+  it("should format overview, topic headings, and bullet points", () => {
+    const input = `会议摘要
+
+本次交流围绕职业发展与学习规划展开。
+
+
+• 个人认知提升与职场建议
+
+ - 建立支持团队：不能仅凭技术实力单打独斗。
+
+ - 学习向上管理：提升职场沟通效率。
+
+
+会议待办
+
+暂无会议待办
+
+内容由 AI 生成，仅供参考`;
+
+    const expected = `### 会议摘要
+
+
+本次交流围绕职业发展与学习规划展开。
+
+
+**个人认知提升与职场建议**
+
+
+- 建立支持团队：不能仅凭技术实力单打独斗。
+
+
+- 学习向上管理：提升职场沟通效率。`;
+
+    expect(formatDsMeetingMinutes(input)).is.equal(expected);
+  });
+
+  it("should format todos and summary together", () => {
+    const input = `会议摘要
+
+本次会议讨论了考研规划。
+
+
+• 考研目标
+
+ - 目标分数线约360分。
+
+
+会议待办
+
+· **反馈考研成绩**：明年成绩公布后同步导师
+
+内容由 AI 生成，仅供参考`;
+
+    const expected = `### 会议待办
+
+
+* **反馈考研成绩**：明年成绩公布后同步导师
+
+
+### 会议摘要
+
+
+本次会议讨论了考研规划。
+
+
+**考研目标**
+
+
+- 目标分数线约360分。`;
+
+    expect(formatDsMeetingMinutes(input)).is.equal(expected);
+  });
+
+  it("should return empty string for disclaimer-only ds minutes", () => {
+    const input =
+      "会议摘要\n\n\n\n会议待办\n\n暂无会议待办\n\n内容由 AI 生成，仅供参考";
+    expect(formatDsMeetingMinutes(input)).is.equal("");
   });
 });

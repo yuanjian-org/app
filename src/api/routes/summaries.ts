@@ -22,7 +22,9 @@ import { SpeakerStats } from "../TencentMeeting";
 import { generalBadRequestError, notFoundError } from "../errors";
 import { checkPermissionForGroupHistory } from "./groups";
 import axios from "axios";
-import formatMeetingMinutes from "./formatMeetingMinutes";
+import formatMeetingMinutes, {
+  formatDsMeetingMinutes,
+} from "./formatMeetingMinutes";
 import { Op, Transaction } from "sequelize";
 import moment from "moment";
 import sequelize from "../database/sequelize";
@@ -195,13 +197,25 @@ export default router({
 // the Postgres connection pool.
 const DB_CONCURRENCY = 20;
 
+// Wait at least 2 hours after a meeting ends before falling back to
+// `ai_ds_minutes` when `ai_minutes` is still empty, so we don't lock in
+// `ai_ds_minutes` while `ai_minutes` is merely still generating.
+const AI_DS_FALLBACK_DELAY_MS = 2 * 60 * 60 * 1000;
+
+// Look back up to 120 days when backfilling existing transcripts that have a
+// real transcript saved but are missing `智能纪要` (e.g. after cleaning up
+// premature empty placeholders outside the 7-day `listRecords` window).
+const BACKFILL_LOOKBACK_DAYS = 120;
+const SUBSTANTIAL_TRANSCRIPT_MIN_LENGTH = 100;
+
 export async function downloadSummaries() {
   const descs = await findMissingSummaries();
+  await backfillMissingAiMinutesSummaries(descs);
   const limit = pLimit(DB_CONCURRENCY);
   await Promise.all(
     descs.map((desc) =>
       limit(async () => {
-        // processRecord() should have already handled AI minutes
+        // processRecord() / backfill should have already handled AI minutes
         // summary.
         invariant(
           desc.key != AI_MINUTES_SUMMARY_KEY,
@@ -228,6 +242,22 @@ export function formatAiMinutesSummary(
   speakerStats: SpeakerStats,
 ): string | null {
   const minutes = formatMeetingMinutes(summary);
+  return minutes.length == 0
+    ? null
+    : formatSpeakerStats(speakerStats) + minutes;
+}
+
+/**
+ * Formats `ai_ds_minutes` with speaker stats as a fallback when `ai_minutes`
+ * is permanently empty.
+ *
+ * @returns null if the summary is empty.
+ */
+export function formatAiDsMinutesSummary(
+  summary: string,
+  speakerStats: SpeakerStats,
+): string | null {
+  const minutes = formatDsMeetingMinutes(summary);
   return minutes.length == 0
     ? null
     : formatSpeakerStats(speakerStats) + minutes;
@@ -338,69 +368,203 @@ export async function processRecord(
           tmUserId,
         );
 
-        const logIds = (key: string) =>
-          `record_id ${record.meeting_record_id}` +
-          ` transcript/record_file_id ${transcriptId} key ${key}`;
+        await processRecordFile({
+          groupId: history.groupId,
+          transcriptId,
+          startedAt,
+          endedAt,
+          speakerStats,
+          key2addrs,
+          descs,
+          logPrefix: `record_id ${record.meeting_record_id} `,
+        });
+      }),
+    ),
+  );
+}
 
-        // @returns null if no valid addresses are found.
-        const newDesc = (addrs: FileAddresses, key: string) => {
-          if (!addrs) return null;
-          const ret: SummaryDescriptor[] = addrs
-            .filter((addr) => addr.file_type == "txt")
-            .map((addr) => ({
-              groupId: history.groupId,
-              transcriptId,
-              key,
-              speakerStats,
-              url: addr.download_address,
-              startedAt,
-              endedAt,
-            }));
-          if (ret.length == 0) {
-            console.log(
-              `No valid addresses for ${logIds(key)} (which is unexpected).`,
-            );
-            return null;
-          } else {
-            return ret[0];
+async function processRecordFile({
+  groupId,
+  transcriptId,
+  startedAt,
+  endedAt,
+  speakerStats,
+  key2addrs,
+  descs,
+  logPrefix,
+}: {
+  groupId: string;
+  transcriptId: string;
+  startedAt: number;
+  endedAt: number;
+  speakerStats: SpeakerStats;
+  key2addrs: Awaited<ReturnType<typeof getKey2FileAddresses>>;
+  descs: SummaryDescriptor[];
+  logPrefix: string;
+}) {
+  const logIds = (key: string) =>
+    `${logPrefix}transcript/record_file_id ${transcriptId} key ${key}`;
+
+  // @returns null if no valid addresses are found.
+  const newDesc = (addrs: FileAddresses, key: string) => {
+    if (!addrs) return null;
+    const ret: SummaryDescriptor[] = addrs
+      .filter((addr) => addr.file_type == "txt")
+      .map((addr) => ({
+        groupId,
+        transcriptId,
+        key,
+        speakerStats,
+        url: addr.download_address,
+        startedAt,
+        endedAt,
+      }));
+    if (ret.length == 0) {
+      console.log(
+        `No valid addresses for ${logIds(key)} (which is unexpected).`,
+      );
+      return null;
+    } else {
+      return ret[0];
+    }
+  };
+
+  // Prefetch AI minutes summary so that we can test and ignore transcripts
+  // that have empty AI minutes (either still generating or no meaningful
+  // content was recorded).
+  let desc = newDesc(key2addrs.ai_minutes, AI_MINUTES_SUMMARY_KEY);
+  let formatted: string | null = null;
+  if (desc) {
+    console.log(`Downloading ${logIds(desc.key)}`);
+    const summary = await downloadUrl(desc.url);
+    formatted = formatAiMinutesSummary(summary, desc.speakerStats);
+  }
+
+  // If `ai_minutes` is still empty long after the meeting ended, fall back to
+  // `ai_ds_minutes` when Tencent generated one (e.g. when `ai_minutes` was
+  // permanently empty for a real call).
+  if (!formatted && Date.now() - endedAt >= AI_DS_FALLBACK_DELAY_MS) {
+    const dsDesc = newDesc(key2addrs.ai_ds_minutes, AI_MINUTES_SUMMARY_KEY);
+    if (dsDesc) {
+      console.log(`Falling back to ai_ds_minutes for ${logIds(dsDesc.key)}`);
+      const dsSummary = await downloadUrl(dsDesc.url);
+      formatted = formatAiDsMinutesSummary(dsSummary, dsDesc.speakerStats);
+      if (formatted) {
+        desc = dsDesc;
+      }
+    }
+  }
+
+  if (!desc || !formatted) {
+    console.log(
+      `Empty AI minutes summary for ${logIds(AI_MINUTES_SUMMARY_KEY)}`,
+    );
+    return;
+  }
+  await saveSummaryIfNotExist(desc, formatted);
+
+  /**
+   * Enqueue download of remaining summaries. These files are saved but
+   * inaccessible to users. Note that even if the AI minutes summary is already
+   * saved, other summaries may still be missing. It may happen if the process
+   * was aborted after AI minutes summary was saved.
+   */
+  const push = async (addrs: FileAddresses, key: string) => {
+    const siblingDesc = newDesc(addrs, key);
+    if (siblingDesc && !(await hasSummary(transcriptId, key))) {
+      console.log(`Pushing ${logIds(key)}`);
+      descs.push(siblingDesc);
+    }
+  };
+
+  await push(key2addrs.meeting_summary, MEETING_SUMMARY_KEY);
+  await push(key2addrs.ai_topic_minutes, AI_TOPIC_MINUTES_KEY);
+  await push(key2addrs.ai_speaker_minutes, AI_SPEAKER_MINUTES_KEY);
+  await push(key2addrs.ai_ds_minutes, AI_DS_MINUTES_KEY);
+  await push(key2addrs.ai_meeting_transcripts, AI_MEETING_TRANSCRIPT_KEY);
+}
+
+/**
+ * Recovers missing `智能纪要` (and any missing sibling AI minutes) for existing
+ * transcripts that already have a substantial transcript saved, querying
+ * Tencent Meeting directly by `record_file_id` so recordings older than the
+ * 7-day `listRecords()` window can also be restored.
+ */
+export async function backfillMissingAiMinutesSummaries(
+  descs: SummaryDescriptor[],
+  transaction?: Transaction,
+) {
+  const cutoff = new Date(Date.now() - BACKFILL_LOOKBACK_DAYS * 86400000);
+  const transcripts = await db.Transcript.findAll({
+    where: {
+      startedAt: { [Op.gte]: cutoff },
+      [Op.and]: [
+        sequelize.literal(
+          `NOT EXISTS (` +
+            `SELECT 1 FROM "Summaries" s ` +
+            `WHERE s."transcriptId" = "Transcript"."id" ` +
+            `AND s."key" = ${sequelize.escape(AI_MINUTES_SUMMARY_KEY)}` +
+            `)`,
+        ),
+        sequelize.literal(
+          `EXISTS (` +
+            `SELECT 1 FROM "Summaries" s ` +
+            `WHERE s."transcriptId" = "Transcript"."id" ` +
+            `AND s."key" IN (` +
+            `${sequelize.escape(AI_MEETING_TRANSCRIPT_KEY)}, ` +
+            `${sequelize.escape(MEETING_SUMMARY_KEY)}` +
+            `) AND length(s."markdown") > ` +
+            `${SUBSTANTIAL_TRANSCRIPT_MIN_LENGTH}` +
+            `)`,
+        ),
+      ],
+    },
+    attributes: ["id", "groupId", "startedAt", "endedAt"],
+    transaction,
+  });
+
+  if (transcripts.length === 0) {
+    return;
+  }
+
+  const tmUserIds = await getTmUserIds();
+  if (tmUserIds.length === 0) {
+    return;
+  }
+
+  console.log(
+    `Backfilling ${transcripts.length} transcript(s) missing AI minutes...`,
+  );
+
+  const limit = pLimit(DB_CONCURRENCY);
+  await Promise.all(
+    transcripts.map((t) =>
+      limit(async () => {
+        for (const tmUserId of tmUserIds) {
+          let key2addrs: Awaited<ReturnType<typeof getKey2FileAddresses>>;
+          try {
+            key2addrs = await getKey2FileAddresses(t.id, tmUserId);
+          } catch {
+            continue;
           }
-        };
 
-        // Prefetch AI minutes summary so that we can test and ignore
-        // transcripts that has empty AI minutes, which indicates the
-        // meeting was too short and no meaningful content was recorded.
-        const desc = newDesc(key2addrs.ai_minutes, AI_MINUTES_SUMMARY_KEY);
-        if (!desc) return;
-        console.log(`Downloading ${logIds(desc.key)}`);
-        const summary = await downloadUrl(desc.url);
-        const formatted = formatAiMinutesSummary(summary, desc.speakerStats);
-        if (!formatted) {
-          console.log(`Empty AI minutes summary for ${logIds(desc.key)}`);
+          const speakerStats = await getSpeakerStats(t.id, tmUserId);
+          await processRecordFile({
+            groupId: t.groupId,
+            transcriptId: t.id,
+            startedAt: new Date(t.startedAt).getTime(),
+            endedAt: new Date(t.endedAt).getTime(),
+            speakerStats,
+            key2addrs,
+            descs,
+            logPrefix: "backfill ",
+          });
           return;
         }
-        await saveSummaryIfNotExist(desc, formatted);
 
-        /**
-         * Enqueue download of remaining summaries. These files are saved
-         * but inaccessible to users. Note that even if the AI minutes
-         * summary is already saved, other summaries may still be missing.
-         * It may happen if the process was aborted after AI minutes
-         * summary was saved.
-         */
-
-        const push = async (addrs: FileAddresses, key: string) => {
-          const desc = newDesc(addrs, key);
-          if (desc && !(await hasSummary(transcriptId, key))) {
-            console.log(`Pushing ${logIds(key)}`);
-            descs.push(desc);
-          }
-        };
-
-        await push(key2addrs.meeting_summary, MEETING_SUMMARY_KEY);
-        await push(key2addrs.ai_topic_minutes, AI_TOPIC_MINUTES_KEY);
-        await push(key2addrs.ai_speaker_minutes, AI_SPEAKER_MINUTES_KEY);
-        await push(key2addrs.ai_ds_minutes, AI_DS_MINUTES_KEY);
-        await push(key2addrs.ai_meeting_transcripts, AI_MEETING_TRANSCRIPT_KEY);
+        console.log(
+          `Backfill: transcript ${t.id} not accessible under any tmUserId.`,
+        );
       }),
     ),
   );

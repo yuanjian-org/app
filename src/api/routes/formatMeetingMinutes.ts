@@ -28,10 +28,10 @@ export function stripAiDisclaimers(text: string): string {
   return result;
 }
 
-/**
- * @returns An empty string if there is no meeting minutes or TODOs.
- */
-export default function formatMeetingMinutes(minutes: string): string {
+function extractMinutesSections(minutes: string): {
+  summary: string[];
+  todo: string[];
+} {
   let cleaned = stripAiDisclaimers(minutes.replace(/\r\n?/g, "\n"));
   for (const placeholder of EMPTY_SECTION_PLACEHOLDERS) {
     cleaned = cleaned.replaceAll(placeholder, "");
@@ -45,30 +45,52 @@ export default function formatMeetingMinutes(minutes: string): string {
   const summaryStart = sections[0]?.startsWith("会议摘要") ? 1 : 0;
   const todoIndex = sections.findIndex((s) => s.startsWith("会议待办"));
 
-  let summary: string[];
-  let todo: string[];
   if (todoIndex >= 0) {
-    summary = sections.slice(summaryStart, todoIndex);
-    todo = sections
-      .slice(todoIndex + 1)
-      .filter((s) => !isStandaloneTodoDisclaimer(s));
-  } else {
-    summary = sections.slice(summaryStart);
-    todo = [];
+    return {
+      summary: sections.slice(summaryStart, todoIndex),
+      todo: sections
+        .slice(todoIndex + 1)
+        .filter((s) => !isStandaloneTodoDisclaimer(s)),
+    };
   }
+  return {
+    summary: sections.slice(summaryStart),
+    todo: [],
+  };
+}
 
+function joinFormattedSections(
+  todo: string[],
+  summary: string[],
+  formatSummary: (section: string) => string,
+): string {
   const formatted: string[] = [];
   if (todo.length > 0) {
     formatted.push("### 会议待办", ...todo.map((s) => formatTodoItem(s)));
   }
   if (summary.length > 0) {
-    formatted.push(
-      "### 会议摘要",
-      ...summary.map((s) => formatSummaryBlock(s)),
-    );
+    formatted.push("### 会议摘要", ...summary.map((s) => formatSummary(s)));
   }
-
   return formatted.join("\n\n\n");
+}
+
+/**
+ * @returns An empty string if there is no meeting minutes or TODOs.
+ */
+export default function formatMeetingMinutes(minutes: string): string {
+  const { summary, todo } = extractMinutesSections(minutes);
+  return joinFormattedSections(todo, summary, formatSummaryBlock);
+}
+
+/**
+ * Formats Tencent Meeting's `ai_ds_minutes` export as a fallback when
+ * `ai_minutes` is permanently empty.
+ *
+ * @returns An empty string if there is no meeting minutes or TODOs.
+ */
+export function formatDsMeetingMinutes(minutes: string): string {
+  const { summary, todo } = extractMinutesSections(minutes);
+  return joinFormattedSections(todo, summary, formatDsSummaryBlock);
 }
 
 /**
@@ -118,4 +140,17 @@ function formatTodoItem(section: string): string {
 function formatSummaryBlock(section: string): string {
   const lines = section.split("\n");
   return [`**${lines[0]}**`, ...lines.slice(1)].join("\n\n");
+}
+
+function formatDsSummaryBlock(section: string): string {
+  if (section.startsWith("• ")) {
+    return `**${section.slice(2).trim()}**`;
+  }
+  if (section.startsWith("- ") || section.startsWith("* ")) {
+    return section;
+  }
+  if (section.includes("\n")) {
+    return formatSummaryBlock(section);
+  }
+  return section;
 }
