@@ -216,13 +216,15 @@ const listPendingCandidates = procedure
     );
   });
 
+// A mentor interview is treated as done this many days after creation.
+export const mentorInterviewActiveDays = 60;
+
 export function isCandidatePending(
   type: InterviewType,
   candidate: Pick<User, "menteeStatus" | "roles"> & {
     volunteerApplication: Record<string, unknown> | null;
   },
   interviewsCreatedAt: Date[],
-  now: Date = new Date(),
 ) {
   if (type == "MenteeInterview") {
     return candidate.menteeStatus === null;
@@ -239,9 +241,8 @@ export function isCandidatePending(
     // The mentor candidate is pending if there isn't any interview
     return true;
   } else {
-    // Treat a mentor interview as done after 60 days of creation
     return interviewsCreatedAt.some(
-      (d) => diffInMinutes(d, now) < 60 * 24 * 60,
+      (d) => diffInMinutes(d, new Date()) < mentorInterviewActiveDays * 24 * 60,
     );
   }
 }

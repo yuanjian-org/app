@@ -1,5 +1,7 @@
 import { DateColumn } from "./DateColumn";
 import { Features } from "./Features";
+import { UserState } from "./UserState";
+import { getTimestamp } from "./strings/getTimestamp";
 
 export type ExamStateKey =
   | "commsExam"
@@ -7,100 +9,73 @@ export type ExamStateKey =
   | "menteeInterviewerExam";
 
 // Asia/Shanghai has been a fixed UTC+08:00 offset with no DST since 1991.
-// Using fixed-offset UTC arithmetic avoids pulling moment-timezone's tzdata
-// into client bundles.
-export const examExpiryTimezone = "Asia/Shanghai";
-const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
+// Fixed-offset arithmetic avoids shipping moment-timezone data to clients.
+const shanghaiOffsetMs = 8 * 60 * 60 * 1000;
+const dayMs = 24 * 60 * 60 * 1000;
 
-// Minimum validity period (in days) before an exam can expire on an Oct 1
-// boundary. Passing within 180 days before Oct 1 rolls expiry to the next
-// year's Oct 1, giving 6-18 months of validity.
-export const examMinValidityDays = 180;
+// An exam expires on the first Oct 1 (Asia/Shanghai) at least this many days
+// after the last pass, giving 6-18 months of validity.
+const minValidityDays = 180;
 
-// Trigger "about to expire" warnings 30 days before expiry (Sep 1 00:00
-// Asia/Shanghai).
-export const examAboutToExpireDays = 30;
+// Exams are "about to expire" this many days before expiry (Sep 1).
+const aboutToExpireDays = 30;
 
-function toEpochMs(d: Date | DateColumn): number {
-  return d instanceof Date ? d.getTime() : new Date(d).getTime();
+/** Oct 1 00:00 Asia/Shanghai of the given year, in epoch ms. */
+function oct1(year: number): number {
+  return Date.UTC(year, 9, 1) - shanghaiOffsetMs;
 }
 
 /**
- * Returns the expiry instant for an exam passed at `lastPassed`: the first
- * Oct 1 00:00 Asia/Shanghai that is at least `examMinValidityDays` (180 days)
- * after `lastPassed`. Returns `null` if `lastPassed` is missing or invalid.
+ * @returns the first Oct 1 00:00 Asia/Shanghai that is at least 180 days after
+ * `lastPassed`, or null if `lastPassed` is missing or invalid.
  */
 export function getExamExpiryDate(
-  lastPassed: Date | DateColumn | undefined,
+  lastPassed: DateColumn | undefined,
 ): Date | null {
   if (!lastPassed) return null;
-  const passedMs = toEpochMs(lastPassed);
-  if (Number.isNaN(passedMs)) return null;
-
-  const minExpiryMs = passedMs + examMinValidityDays * DAY_MS;
-  const minExpiryShanghaiYear = new Date(
-    minExpiryMs + SHANGHAI_OFFSET_MS,
-  ).getUTCFullYear();
-  const oct1SameYearMs =
-    Date.UTC(minExpiryShanghaiYear, 9, 1) - SHANGHAI_OFFSET_MS;
-  const expiryMs =
-    minExpiryMs > oct1SameYearMs
-      ? Date.UTC(minExpiryShanghaiYear + 1, 9, 1) - SHANGHAI_OFFSET_MS
-      : oct1SameYearMs;
-  return new Date(expiryMs);
+  const minExpiry = getTimestamp(lastPassed) + minValidityDays * dayMs;
+  if (Number.isNaN(minExpiry)) return null;
+  const year = new Date(minExpiry + shanghaiOffsetMs).getUTCFullYear();
+  return new Date(minExpiry > oct1(year) ? oct1(year + 1) : oct1(year));
 }
 
-/**
- * Formats an expiry instant as `YYYY年M月D日` in Asia/Shanghai (UTC+8).
- */
+/** Formats a date as `YYYY年M月D日` in Asia/Shanghai. */
 export function formatExamExpiryDate(expiry: Date): string {
-  const shanghai = new Date(expiry.getTime() + SHANGHAI_OFFSET_MS);
-  return (
-    `${shanghai.getUTCFullYear()}年` +
-    `${shanghai.getUTCMonth() + 1}月` +
-    `${shanghai.getUTCDate()}日`
-  );
+  const d = new Date(expiry.getTime() + shanghaiOffsetMs);
+  return `${d.getUTCFullYear()}年${d.getUTCMonth() + 1}月${d.getUTCDate()}日`;
 }
 
 /**
- * @param lastPassed Assume the exam is expired if undefined or invalid
+ * @param lastPassed Treated as expired if missing or invalid.
  */
 export function isExamExpired(
-  lastPassed: Date | DateColumn | undefined,
-  now: Date | DateColumn = new Date(),
+  lastPassed: DateColumn | undefined,
+  now: Date = new Date(),
 ): boolean {
   const expiry = getExamExpiryDate(lastPassed);
-  if (!expiry) return true;
-  return toEpochMs(now) >= expiry.getTime();
+  return !expiry || now.getTime() >= expiry.getTime();
 }
 
 /**
- * @param lastPassed Assume the exam is expired if undefined or invalid
- * @returns Whether the exam is about to expire or already expired
+ * @param lastPassed Treated as expired if missing or invalid.
+ * @returns Whether the exam is about to expire or already expired.
  */
 export function isExamAboutToExpire(
-  lastPassed: Date | DateColumn | undefined,
-  now: Date | DateColumn = new Date(),
+  lastPassed: DateColumn | undefined,
+  now: Date = new Date(),
 ): boolean {
-  const expiry = getExamExpiryDate(lastPassed);
-  if (!expiry) return true;
-  const warningStartMs = expiry.getTime() - examAboutToExpireDays * DAY_MS;
-  return toEpochMs(now) >= warningStartMs;
+  return isExamExpired(
+    lastPassed,
+    new Date(now.getTime() + aboutToExpireDays * dayMs),
+  );
 }
 
 export function calculateExamsRequired({
   state,
   features,
-  now,
 }: {
-  state?: {
-    commsExam?: Date | DateColumn;
-    menteeInterviewerExam?: Date | DateColumn;
-    handbookExam?: Date | DateColumn;
-  };
+  state?: Pick<UserState, ExamStateKey>;
   features: Features;
-  now?: Date | DateColumn;
 }) {
   if (state === undefined) {
     return {
@@ -118,8 +93,8 @@ export function calculateExamsRequired({
   }
 
   return {
-    commsExamRequired: isExamExpired(state.commsExam, now),
-    interviewExamRequired: isExamExpired(state.menteeInterviewerExam, now),
-    handbookExamRequired: isExamExpired(state.handbookExam, now),
+    commsExamRequired: isExamExpired(state.commsExam),
+    interviewExamRequired: isExamExpired(state.menteeInterviewerExam),
+    handbookExamRequired: isExamExpired(state.handbookExam),
   };
 }

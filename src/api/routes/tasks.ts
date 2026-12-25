@@ -2,7 +2,14 @@ import { procedure, router } from "../trpc";
 import { authUser } from "../auth";
 import { z } from "zod";
 import db from "../database/db";
-import { AutoTaskId, isAutoTask, Task, zTask } from "../../shared/Task";
+import {
+  AutoTaskId,
+  autoTasks,
+  isAutoTask,
+  Task,
+  zAutoTaskId,
+  zTask,
+} from "../../shared/Task";
 import {
   taskAttributes,
   taskInclude,
@@ -13,15 +20,15 @@ import {
   notFoundError,
 } from "../errors";
 import sequelize from "../database/sequelize";
-import { DateColumn, zDateColumn } from "../../shared/DateColumn";
+import { zDateColumn } from "../../shared/DateColumn";
 import moment from "moment";
 import { Op, Transaction } from "sequelize";
 import { isExamAboutToExpire } from "../../shared/exams";
-import { Features, features } from "../../shared/Features";
+import { features } from "../../shared/Features";
 import { UserState } from "../../shared/UserState";
 import { scheduleNotificationBeforeSavingData } from "./scheduledNotifications";
 import { whereMentorshipIsOngoing } from "./mentorships";
-import { isCandidatePending } from "./interviews";
+import { isCandidatePending, mentorInterviewActiveDays } from "./interviews";
 import { isPermittedtoAccessMentee, isPermittedtoAccessMentor } from "./users";
 import { isPermitted } from "../../shared/Role";
 import User from "../../shared/User";
@@ -301,111 +308,112 @@ export default router({
   getLastTasksUpdatedAt,
 });
 
-export async function createAutoTasks(
-  transaction: Transaction,
-  options?: {
-    features?: Features;
-    now?: Date | DateColumn;
-  },
-) {
-  const activeFeatures = options?.features ?? features;
-  if (!activeFeatures.exams) return;
+/**
+ * Opens exam auto tasks for users who need them, and closes pending ones that
+ * are no longer needed (exam passed, user out of scope, or exams disabled).
+ * - study-comms: mentors of ongoing mentorships and active interviewers
+ * - study-handbook: mentors of ongoing relational mentorships
+ * - study-interview: active interviewers
+ */
+export async function createAutoTasks(transaction: Transaction) {
+  const scope: Record<AutoTaskId, Set<string>> = {
+    "study-comms": new Set(),
+    "study-handbook": new Set(),
+    "study-interview": new Set(),
+  };
+  const states = new Map<string, UserState | null>();
 
-  const nowDate = options?.now ? new Date(options.now) : new Date();
+  if (features.exams) {
+    const mentorships = await db.Mentorship.findAll({
+      where: whereMentorshipIsOngoing(),
+      attributes: ["transactional"],
+      include: [{ association: "mentor", attributes: ["id", "state"] }],
+      transaction,
+    });
+    for (const { mentor, transactional } of mentorships) {
+      states.set(mentor.id, mentor.state);
+      scope["study-comms"].add(mentor.id);
+      if (!transactional) scope["study-handbook"].add(mentor.id);
+    }
 
-  // Find all ongoing mentorships
-  const mentorships = await db.Mentorship.findAll({
-    where: whereMentorshipIsOngoing(nowDate),
-    attributes: ["transactional"],
+    if (features.interviews) {
+      for (const u of await findActiveInterviewers(transaction)) {
+        states.set(u.id, u.state);
+        scope["study-comms"].add(u.id);
+        scope["study-interview"].add(u.id);
+      }
+    }
+  }
+
+  for (const autoTaskId of zAutoTaskId.options) {
+    const { exam } = autoTasks[autoTaskId];
+    const assigneeIds = [...scope[autoTaskId]].filter((id) =>
+      isExamAboutToExpire(states.get(id)?.[exam]),
+    );
+
+    await db.Task.update(
+      { done: true },
+      {
+        where: {
+          autoTaskId,
+          creatorId: null,
+          done: false,
+          // Op.notIn with an empty array matches nothing, so omit it.
+          ...(assigneeIds.length > 0 && {
+            assigneeId: { [Op.notIn]: assigneeIds },
+          }),
+        },
+        transaction,
+      },
+    );
+
+    for (const id of assigneeIds) {
+      await createAutoTask(id, autoTaskId, transaction);
+    }
+  }
+}
+
+async function findActiveInterviewers(transaction: Transaction) {
+  const interviews = await db.Interview.findAll({
+    // Pre-filter in SQL; isCandidatePending() below has the final say.
+    where: {
+      [Op.or]: [
+        { type: "MenteeInterview", "$interviewee.menteeStatus$": null },
+        {
+          type: "MentorInterview",
+          createdAt: {
+            [Op.gt]: moment()
+              .subtract(mentorInterviewActiveDays, "days")
+              .toDate(),
+          },
+        },
+      ],
+    },
+    attributes: ["id", "type", "createdAt"],
     include: [
       {
-        association: "mentor",
-        attributes: ["id", "state"],
+        association: "interviewee",
+        attributes: ["roles", "menteeStatus", "volunteerApplication"],
+        required: true,
+      },
+      {
+        association: "feedbacks",
+        attributes: ["id"],
+        include: [
+          {
+            association: "interviewer",
+            attributes: ["id", "state"],
+            required: true,
+          },
+        ],
       },
     ],
     transaction,
   });
 
-  const commsUsers = new Map<string, UserState | null>();
-  const handbookMentors = new Map<string, UserState | null>();
-  for (const m of mentorships) {
-    commsUsers.set(m.mentor.id, m.mentor.state);
-    if (!m.transactional) {
-      handbookMentors.set(m.mentor.id, m.mentor.state);
-    }
-  }
-
-  // Find interviewers with active/unfinished interviews
-  const activeInterviewers = new Map<string, UserState | null>();
-  if (activeFeatures.interviews) {
-    const mentorInterviewCutoff = new Date(
-      nowDate.getTime() - 60 * 24 * 60 * 60 * 1000,
-    );
-    const interviews = await db.Interview.findAll({
-      where: {
-        [Op.or]: [
-          {
-            type: "MenteeInterview",
-            "$interviewee.menteeStatus$": null,
-          },
-          {
-            type: "MentorInterview",
-            createdAt: { [Op.gt]: mentorInterviewCutoff },
-          },
-        ],
-      },
-      attributes: ["id", "type", "createdAt"],
-      include: [
-        {
-          association: "interviewee",
-          attributes: ["roles", "menteeStatus", "volunteerApplication"],
-          required: true,
-        },
-        {
-          association: "feedbacks",
-          attributes: ["id"],
-          include: [
-            {
-              association: "interviewer",
-              attributes: ["id", "state"],
-              required: true,
-            },
-          ],
-        },
-      ],
-      transaction,
-    });
-
-    for (const i of interviews) {
-      if (isCandidatePending(i.type, i.interviewee, [i.createdAt], nowDate)) {
-        for (const f of i.feedbacks) {
-          commsUsers.set(f.interviewer.id, f.interviewer.state);
-          activeInterviewers.set(f.interviewer.id, f.interviewer.state);
-        }
-      }
-    }
-  }
-
-  // Create study-comms tasks for ongoing mentors and active interviewers
-  for (const [userId, state] of commsUsers) {
-    if (isExamAboutToExpire(state?.commsExam, nowDate)) {
-      await createAutoTask(userId, "study-comms", transaction);
-    }
-  }
-
-  // Create study-handbook tasks only for ongoing relational mentors
-  for (const [mentorId, state] of handbookMentors) {
-    if (isExamAboutToExpire(state?.handbookExam, nowDate)) {
-      await createAutoTask(mentorId, "study-handbook", transaction);
-    }
-  }
-
-  // Create study-interview tasks for active interviewers
-  for (const [interviewerId, state] of activeInterviewers) {
-    if (isExamAboutToExpire(state?.menteeInterviewerExam, nowDate)) {
-      await createAutoTask(interviewerId, "study-interview", transaction);
-    }
-  }
+  return interviews
+    .filter((i) => isCandidatePending(i.type, i.interviewee, [i.createdAt]))
+    .flatMap((i) => i.feedbacks.map((f) => f.interviewer));
 }
 
 export async function createAutoTask(

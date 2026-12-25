@@ -39,7 +39,7 @@ export default async function submit(
   );
 
   // Update task state
-  const autoTaskId = examToAutoTaskId[exam];
+  const autoTaskId = examToAutoTaskId(exam);
   await db.Task.update(
     {
       done: true,

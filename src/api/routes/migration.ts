@@ -1,7 +1,7 @@
 import { Op } from "sequelize";
 import { Sequelize } from "sequelize-typescript";
 import { isExamAboutToExpire } from "../../shared/exams";
-import { AutoTaskId, autoTaskIdToExam } from "../../shared/Task";
+import { AutoTaskId, autoTasks, zAutoTaskId } from "../../shared/Task";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
 import meetingSequelize from "../database/meetingSequelize";
@@ -534,7 +534,7 @@ export async function completePassedExamAutoTasks() {
     return;
   }
 
-  const autoTaskIds = Object.keys(autoTaskIdToExam) as AutoTaskId[];
+  const autoTaskIds = [...zAutoTaskId.options];
 
   await sequelize.transaction(async (transaction) => {
     const pendingTasks = await db.Task.findAll({
@@ -556,12 +556,8 @@ export async function completePassedExamAutoTasks() {
 
     const taskIdsToComplete: number[] = [];
     for (const task of pendingTasks) {
-      if (!task.autoTaskId || !(task.autoTaskId in autoTaskIdToExam)) {
-        continue;
-      }
-      const examField = autoTaskIdToExam[task.autoTaskId as AutoTaskId];
-      const examPassedAt = task.assignee.state?.[examField];
-      if (!isExamAboutToExpire(examPassedAt)) {
+      const { exam } = autoTasks[task.autoTaskId as AutoTaskId];
+      if (!isExamAboutToExpire(task.assignee.state?.[exam])) {
         taskIdsToComplete.push(task.id);
       }
     }

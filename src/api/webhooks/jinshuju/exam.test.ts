@@ -77,7 +77,7 @@ describe("exam webhook", () => {
         const interviewTask = await db.Task.create(
           {
             assigneeId: userId,
-            autoTaskId: "study-interview" as AutoTaskId,
+            autoTaskId: "study-interview",
             done: false,
           },
           { transaction },
@@ -96,6 +96,10 @@ describe("exam webhook", () => {
           transaction,
         });
         void expect(updatedTask?.done).to.be.true;
+
+        // The unrelated study-comms task must stay open.
+        const commsTask = await db.Task.findByPk(taskId, { transaction });
+        void expect(commsTask?.done).to.be.false;
       },
     );
   });

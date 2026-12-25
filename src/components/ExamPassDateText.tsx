@@ -6,8 +6,8 @@ import { okTextColor } from "theme/colors";
 import { actionRequiredTextColor } from "theme/colors";
 import {
   getExamExpiryDate,
-  isExamExpired,
   isExamAboutToExpire,
+  isExamExpired,
 } from "shared/exams";
 
 export default function ExamPassDateText({
@@ -15,7 +15,7 @@ export default function ExamPassDateText({
 }: {
   lastPassed: DateColumn | undefined;
 }) {
-  const validPass = lastPassed && getExamExpiryDate(lastPassed) !== null;
+  const expiry = getExamExpiryDate(lastPassed);
   return (
     <Text
       color={
@@ -26,7 +26,7 @@ export default function ExamPassDateText({
             : okTextColor
       }
     >
-      {validPass ? prettifyDate(lastPassed) : "尚未通过"}
+      {expiry && lastPassed ? prettifyDate(lastPassed) : "尚未通过"}
     </Text>
   );
 }
