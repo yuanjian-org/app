@@ -136,6 +136,7 @@ describe("migration.ts", () => {
         public: true,
       });
       const rawDsTranscriptId = `migration-raw-ds-${crypto.randomUUID()}`;
+      const editedTranscriptId = `migration-edited-${crypto.randomUUID()}`;
       const legacyTranscriptId = `migration-legacy-${crypto.randomUUID()}`;
       const silentTranscriptId = `migration-silent-${crypto.randomUUID()}`;
       const now = new Date();
@@ -145,6 +146,12 @@ describe("migration.ts", () => {
           id: rawDsTranscriptId,
           groupId: group.id,
           startedAt: now,
+          endedAt: now,
+        },
+        {
+          id: editedTranscriptId,
+          groupId: group.id,
+          startedAt: new Date(now.getTime() - 500),
           endedAt: now,
         },
         {
@@ -167,6 +174,8 @@ describe("migration.ts", () => {
         "会议待办\n\n暂无会议待办\n\n内容由 AI 生成，仅供参考";
       const siblingAiMarkdown =
         "发言时长（分钟)：小明：20，小红：15\n### 会议摘要\n\n旧摘要";
+      const editedAiMarkdown =
+        "发言时长（分钟)：小明：20\n### 会议摘要\n\n用户脱敏后的内容。";
       const legacyFormattedMarkdown =
         "发言时长（分钟)：张三：30\n### 会议摘要\n\n**历史会议**\n\n内容。";
       const emptyRawDsMarkdown =
@@ -186,6 +195,20 @@ describe("migration.ts", () => {
           markdown: siblingAiMarkdown,
           initialLength: siblingAiMarkdown.length,
           deletedLength: 0,
+        },
+        {
+          transcriptId: editedTranscriptId,
+          key: AI_DS_MINUTES_KEY,
+          markdown: rawDsMarkdown,
+          initialLength: rawDsMarkdown.length,
+          deletedLength: 0,
+        },
+        {
+          transcriptId: editedTranscriptId,
+          key: AI_MINUTES_SUMMARY_KEY,
+          markdown: editedAiMarkdown,
+          initialLength: editedAiMarkdown.length + 12,
+          deletedLength: 12,
         },
         {
           transcriptId: legacyTranscriptId,
@@ -238,6 +261,17 @@ describe("migration.ts", () => {
         });
         expect(untouchedRawDs?.markdown).to.equal(rawDsMarkdown);
 
+        // 1b. Edited AI_MINUTES_SUMMARY_KEY (deletedLength > 0) is preserved
+        //     as-is even when AI_DS_MINUTES_KEY exists.
+        const displayedEdited = await db.Summary.findOne({
+          where: {
+            transcriptId: editedTranscriptId,
+            key: DISPLAYED_SUMMARY_KEY,
+          },
+        });
+        expect(displayedEdited?.markdown).to.equal(editedAiMarkdown);
+        expect(displayedEdited?.deletedLength).to.equal(12);
+
         // 2. Legacy meeting without AI_DS_MINUTES_KEY copies AI_MINUTES as-is.
         const displayedLegacy = await db.Summary.findOne({
           where: {
@@ -276,6 +310,9 @@ describe("migration.ts", () => {
           ],
         });
         getAddrsStub
+          .withArgs(editedTranscriptId, "h1")
+          .rejects(new Error("expired"));
+        getAddrsStub
           .withArgs(legacyTranscriptId, "h1")
           .rejects(new Error("expired"));
 
@@ -310,7 +347,12 @@ describe("migration.ts", () => {
         if (prevSecretKey === undefined) delete process.env.TM_SECRET_KEY;
         else process.env.TM_SECRET_KEY = prevSecretKey;
 
-        const ids = [rawDsTranscriptId, legacyTranscriptId, silentTranscriptId];
+        const ids = [
+          rawDsTranscriptId,
+          editedTranscriptId,
+          legacyTranscriptId,
+          silentTranscriptId,
+        ];
         await db.Summary.destroy({ where: { transcriptId: ids } });
         await db.Transcript.destroy({ where: { id: ids } });
         await db.Group.destroy({ where: { id: group.id } });

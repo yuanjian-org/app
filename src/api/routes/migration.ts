@@ -75,16 +75,19 @@ async function hasTables(names: string[]): Promise<boolean> {
  * Populates `DISPLAYED_SUMMARY_KEY` while leaving all Tencent archival keys
  * (`AI_DS_MINUTES_KEY`, `AI_MINUTES_SUMMARY_KEY`, etc.) untouched:
  * 1. Copies `AI_MINUTES_SUMMARY_KEY` as-is for transcripts without
- *    `AI_DS_MINUTES_KEY`.
- * 2. Formats non-empty `AI_DS_MINUTES_KEY` rows (preserving any speaker stats
- *    prefix from sibling `AI_MINUTES_SUMMARY_KEY` rows).
+ *    `AI_DS_MINUTES_KEY`, or where a user previously edited/redacted
+ *    `AI_MINUTES_SUMMARY_KEY` (`deletedLength > 0`).
+ * 2. Formats non-empty `AI_DS_MINUTES_KEY` rows into `DISPLAYED_SUMMARY_KEY`
+ *    (preserving any speaker stats prefix from sibling `AI_MINUTES_SUMMARY_KEY`
+ *    rows).
  */
 async function migrateDisplayedSummaries() {
   if (!(await hasTables(["Summaries", "Transcripts"]))) {
     return;
   }
 
-  // 1. Copy `AI_MINUTES_SUMMARY_KEY` as-is when `AI_DS_MINUTES_KEY` is absent.
+  // 1. Copy `AI_MINUTES_SUMMARY_KEY` as-is when `AI_DS_MINUTES_KEY` is absent
+  //    or when the user previously edited `AI_MINUTES_SUMMARY_KEY`.
   await sequelize.query(
     `
       INSERT INTO "Summaries" (
@@ -96,10 +99,13 @@ async function migrateDisplayedSummaries() {
         s."deletedLength", s."createdAt", s."updatedAt"
       FROM "Summaries" s
       WHERE s."key" = :aiKey
-        AND NOT EXISTS (
-          SELECT 1 FROM "Summaries" ds
-          WHERE ds."transcriptId" = s."transcriptId"
-            AND ds."key" = :dsKey
+        AND (
+          s."deletedLength" > 0
+          OR NOT EXISTS (
+            SELECT 1 FROM "Summaries" ds
+            WHERE ds."transcriptId" = s."transcriptId"
+              AND ds."key" = :dsKey
+          )
         )
       ON CONFLICT ("transcriptId", "key") DO NOTHING;
     `,
