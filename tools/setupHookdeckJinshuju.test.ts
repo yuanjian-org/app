@@ -45,13 +45,7 @@ describe("setupHookdeckJinshuju", () => {
       expect(Object.keys(parsed).sort()).to.deep.equal(
         [...WHITE_LABELS].sort(),
       );
-      expect(parsed.yuantu).to.equal(
-        "https://yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju",
-      );
       for (const [tenant, url] of Object.entries(parsed)) {
-        if (tenant === "yuantu") {
-          continue;
-        }
         expect(url, `template URL for ${tenant}`).to.equal(
           "https://<DOMAIN>/api/v1/webhooks.<TOKEN>.jinshuju",
         );

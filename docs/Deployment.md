@@ -182,6 +182,6 @@ prefix in `entry.x_field_1` using [Hookdeck Event
 Gateway](https://hookdeck.com) (free Developer plan).
 
 See [JinshujuWebhooks.md](JinshujuWebhooks.md) for complete setup instructions,
-the automated provisioning script (`tools/setupHookdeckJinshuju.ts`), manual
-dashboard configuration steps, and verification commands.
+the automated provisioning script (`tools/setupHookdeckJinshuju.ts`), and
+verification commands.
 

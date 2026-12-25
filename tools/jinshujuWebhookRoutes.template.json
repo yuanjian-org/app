@@ -1,5 +1,5 @@
 {
-  "yuantu": "https://yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju",
+  "yuantu": "https://<DOMAIN>/api/v1/webhooks.<TOKEN>.jinshuju",
   "demo": "https://<DOMAIN>/api/v1/webhooks.<TOKEN>.jinshuju",
   "ustc": "https://<DOMAIN>/api/v1/webhooks.<TOKEN>.jinshuju",
   "xhef": "https://<DOMAIN>/api/v1/webhooks.<TOKEN>.jinshuju",

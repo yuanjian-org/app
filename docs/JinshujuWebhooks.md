@@ -68,9 +68,6 @@ flowchart LR
    plan; no credit card is required).
 1. Each tenant's `WEBHOOK_TOKEN` from `~/app/.env.<white_label>` on the
    production hosts (see `.env.template`).
-1. **Use each tenant's canonical HTTPS domain:** Verify in your nginx config
-   that each deployment URL does not return an HTTP `301`/`302` redirect to
-   another hostname, as redirects break `POST` webhook delivery.
 
 ## Step 1: Create the Hookdeck Project and Enable Alerts
 
@@ -84,11 +81,6 @@ flowchart LR
 
 ## Step 2: Configure the Source, Destinations, and Connections
 
-You can configure Hookdeck automatically with the included script (recommended)
-or manually in the Hookdeck Dashboard.
-
-### Option A (Recommended): Automated Setup Script
-
 1. Copy the routes template to a local, gitignored file and restrict its
    permissions:
 
@@ -98,8 +90,8 @@ or manually in the Hookdeck Dashboard.
    ```
 
 1. Edit `tools/jinshujuWebhookRoutes.json` and replace each `<DOMAIN>` and
-   `<TOKEN>` placeholder with that tenant's canonical HTTPS domain and
-   `WEBHOOK_TOKEN` (for example):
+   `<TOKEN>` placeholder with that tenant's HTTPS domain and `WEBHOOK_TOKEN`
+   (for example):
 
    ```json
    {
@@ -129,55 +121,6 @@ or manually in the Hookdeck Dashboard.
 
 1. Copy the printed **Source URL** (`https://hkdk.events/<id>`). You will paste
    this URL into Jinshuju in Step 3.
-
-### Option B: Manual Setup in the Hookdeck Dashboard
-
-1. Open **Connections** and create the shared Source:
-   - **Name**: `jinshuju`
-   - **Type**: `Webhook`
-   - **Allowed HTTP Methods**: `POST`
-1. Create one HTTP Destination and one Connection from `jinshuju` for each
-   white-label tenant in `WHITE_LABELS` (`src/shared/WhiteLabel.ts`), following
-   these examples:
-
-   | Tenant | Connection / Destination | Destination URL | Body Filter `$startsWith` |
-   | --- | --- | --- | --- |
-   | `yuantu` | `jinshuju-yuantu` | `https://yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju` | `yuantu,` |
-   | `demo` | `jinshuju-demo` | `https://another.yuantu.deployment.com/api/v1/webhooks.<TOKEN>.jinshuju` | `demo,` |
-
-   Repeat for every active white-label tenant. Note the trailing comma in every
-   `$startsWith` value (e.g., `"x,"` vs `"xhef,"`) so prefixes never collide.
-
-1. For each Destination, configure:
-   - **Destination Type**: `HTTP`
-   - **HTTP Method**: `POST`
-   - **Disable Path Forwarding**: Enabled (`path_forwarding_disabled: true`)
-1. For each Connection, add two rules:
-   - **Filter rule (Body)**:
-     ```json
-     {
-       "entry": {
-         "x_field_1": {
-           "$startsWith": "<tenant>,"
-         }
-       }
-     }
-     ```
-   - **Retry rule**:
-     - **Strategy**: `Exponential`
-     - **Interval**: `30` seconds (`30000` ms)
-     - **Count**: `5`
-     - **Response Status Codes**: `>=500`
-
-     > **Why this retry policy:** Yuantu's `validateAndDecodeXField()` rejects
-     > payloads whose `x_field_1` timestamp is older than 30 minutes. Five
-     > exponential retries starting at 30s (`30s`, `60s`, `120s`, `240s`,
-     > `480s`, ~15.5 minutes total) recover transient restarts within that
-     > window, and restricting retries to `>=500` avoids retrying invalid `4xx`
-     > requests.
-
-1. Copy the Source URL (`https://hkdk.events/<id>`) from the `jinshuju` source
-   card.
 
 ## Step 3: Update Shared Jinshuju Forms
 
