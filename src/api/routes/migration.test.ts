@@ -1,6 +1,5 @@
 import axios from "axios";
 import crypto from "crypto";
-import moment from "moment";
 import { expect } from "chai";
 import sinon from "sinon";
 import { Op } from "sequelize";
@@ -11,6 +10,7 @@ import sequelize from "../database/sequelize";
 import meetingSequelize from "../database/meetingSequelize";
 import * as tencentMeetingModule from "../TencentMeeting";
 import {
+  completePassedExamAutoTasks,
   isRawMeetingMinutes,
   migrateDatabase,
   restoreOriginalAiMinutes,
@@ -241,9 +241,12 @@ describe("migration.ts", () => {
         creatorUserId,
       ];
 
-      const twoDaysAgo = moment().subtract(2, "days").toISOString();
-      const aboutToExpire = moment().subtract(356, "days").toISOString();
-      const expired = moment().subtract(370, "days").toISOString();
+      // Relative to `now`, in Asia/Shanghai: valid until 2027-05-01; about
+      // to expire on 2026-05-01; expired on 2025-05-01.
+      const now = new Date("2026-04-15T12:00:00+08:00");
+      const twoDaysAgo = "2026-04-13T12:00:00+08:00";
+      const aboutToExpire = "2025-10-15T12:00:00+08:00";
+      const expired = "2024-10-15T12:00:00+08:00";
 
       await db.User.bulkCreate([
         {
@@ -335,10 +338,11 @@ describe("migration.ts", () => {
         noStateComms.id,
       ];
 
+      const clock = sinon.useFakeTimers({ now, toFake: ["Date"] });
       try {
-        await migrateDatabase();
+        await completePassedExamAutoTasks();
         // Verify idempotency on a second run.
-        await migrateDatabase();
+        await completePassedExamAutoTasks();
 
         const reloadDone = async (id: number) =>
           (await db.Task.findByPk(id))?.done;
@@ -353,6 +357,7 @@ describe("migration.ts", () => {
         void expect(await reloadDone(expiringComms.id)).to.be.false;
         void expect(await reloadDone(noStateComms.id)).to.be.false;
       } finally {
+        clock.restore();
         await db.Task.destroy({ where: { id: taskIds } });
         await db.User.destroy({ where: { id: userIds } });
       }

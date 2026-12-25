@@ -12,6 +12,8 @@ import db from "../database/db";
 import sequelize from "../database/sequelize";
 import { Transaction } from "sequelize";
 import crypto from "crypto";
+import sinon from "sinon";
+import { features } from "../../shared/Features";
 import moment from "moment";
 import { TRPCError } from "@trpc/server";
 
@@ -131,80 +133,143 @@ describe("Tasks Route Impl", () => {
   });
 
   describe("createAutoTasks", () => {
-    it("should create auto tasks for mentors with expiring exams in ongoing mentorships", async () => {
-      const mentorWithExpiringExams = await db.User.create(
-        {
-          email: `${crypto.randomUUID()}@example.com`,
-          name: "Mentor With Expiring Exams",
-          roles: ["Mentor"],
-          state: {
-            commsExam: moment().subtract(336, "days").toDate(),
-            handbookExam: moment().subtract(336, "days").toDate(),
+    // Asia/Shanghai, relative to `now`: `expiring` expires on 2026-05-01 so
+    // it's about to expire; `valid` expires on 2027-05-01.
+    const now = new Date("2026-04-15T12:00:00+08:00");
+    const expiring = "2025-10-15T12:00:00+08:00";
+    const valid = "2026-01-15T12:00:00+08:00";
+    const exams = (d: string) => ({
+      commsExam: d,
+      handbookExam: d,
+    });
+
+    let clock: sinon.SinonFakeTimers;
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({ now, toFake: ["Date"] });
+      sinon.stub(features, "exams").value(true);
+    });
+    afterEach(() => {
+      clock.restore();
+      sinon.restore();
+    });
+
+    const mkUser = async (fields: Record<string, unknown> = {}) =>
+      (
+        await db.User.create(
+          {
+            email: `${crypto.randomUUID()}@example.com`,
+            name: "Test User",
+            roles: [],
+            ...fields,
           },
-        },
+          { transaction },
+        )
+      ).id;
+
+    const mkMentorship = async (
+      mentorId: string,
+      transactional: boolean,
+      endsAt: string | null = null,
+    ) =>
+      db.Mentorship.create(
+        { mentorId, menteeId: await mkUser(), transactional, endsAt },
         { transaction },
       );
 
-      const mentorWithoutExpiringExams = await db.User.create(
-        {
-          email: `${crypto.randomUUID()}@example.com`,
-          name: "Mentor Without Expiring Exams",
-          roles: ["Mentor"],
-          state: {
-            commsExam: moment().toDate(),
-            handbookExam: moment().toDate(),
-          },
-        },
+    const mkTask = (assigneeId: string, autoTaskId: string) =>
+      db.Task.create({ assigneeId, autoTaskId, done: false }, { transaction });
+
+    const openTasks = async (assigneeId: string) =>
+      (
+        await db.Task.findAll({
+          where: { assigneeId, done: false },
+          transaction,
+        })
+      )
+        .map((t) => t.autoTaskId)
+        .sort();
+
+    it("closes all pending exam tasks when exams are disabled", async () => {
+      sinon.stub(features, "exams").value(false);
+      const mentor = await mkUser();
+      await mkMentorship(mentor, false);
+      await mkTask(mentor, "study-comms");
+
+      await createAutoTasks(transaction);
+
+      expect(await openTasks(mentor)).to.deep.equal([]);
+    });
+
+    it("creates tasks for mentors of ongoing mentorships", async () => {
+      const relational = await mkUser({ state: exams(expiring) });
+      await mkMentorship(relational, false);
+
+      const transactional = await mkUser({ state: exams(expiring) });
+      await mkMentorship(transactional, true, "2026-04-20T00:00:00+08:00");
+
+      const both = await mkUser({ state: exams(expiring) });
+      await mkMentorship(both, true, "2026-04-20T00:00:00+08:00");
+      await mkMentorship(both, false);
+
+      const ended = await mkUser();
+      await mkMentorship(ended, false, "2026-04-10T00:00:00+08:00");
+
+      const passed = await mkUser({ state: exams(valid) });
+      await mkMentorship(passed, false);
+
+      await createAutoTasks(transaction);
+
+      const commsAndHandbook = ["study-comms", "study-handbook"];
+      expect(await openTasks(relational)).to.deep.equal(commsAndHandbook);
+      expect(await openTasks(transactional)).to.deep.equal(["study-comms"]);
+      expect(await openTasks(both)).to.deep.equal(commsAndHandbook);
+      expect(await openTasks(ended)).to.deep.equal([]);
+      expect(await openTasks(passed)).to.deep.equal([]);
+    });
+
+    it("closes pending tasks that are no longer needed", async () => {
+      // Transactional-only mentors no longer need the handbook exam.
+      const transactional = await mkUser({ state: exams(expiring) });
+      await mkMentorship(transactional, true, "2026-04-20T00:00:00+08:00");
+      await mkTask(transactional, "study-handbook");
+
+      // Users who passed the exam or are out of scope.
+      const passed = await mkUser({ state: exams(valid) });
+      await mkMentorship(passed, false);
+      await mkTask(passed, "study-comms");
+      const outOfScope = await mkUser();
+      await mkTask(outOfScope, "study-comms");
+
+      // Still needed.
+      const expiringMentor = await mkUser({ state: exams(expiring) });
+      await mkMentorship(expiringMentor, false);
+      await mkTask(expiringMentor, "study-comms");
+
+      await createAutoTasks(transaction);
+
+      expect(await openTasks(transactional)).to.deep.equal(["study-comms"]);
+      expect(await openTasks(passed)).to.deep.equal([]);
+      expect(await openTasks(outOfScope)).to.deep.equal([]);
+      expect(await openTasks(expiringMentor)).to.deep.equal([
+        "study-comms",
+        "study-handbook",
+      ]);
+    });
+
+    it("does not create exam tasks for interviewers without mentorships", async () => {
+      const interviewer = await mkUser({ roles: ["Interviewer"] });
+      const interview = await db.Interview.create(
+        { type: "MenteeInterview", intervieweeId: await mkUser() },
         { transaction },
       );
-
-      const mentee1 = await createTestUser(["Mentee"]);
-      const mentee2 = await createTestUser(["Mentee"]);
-
-      await db.Mentorship.create(
-        {
-          mentorId: mentorWithExpiringExams.id,
-          menteeId: mentee1.id,
-          status: "进行中",
-          expectedEndAt: new Date(Date.now() + 1000000000),
-          summaryRequired: true,
-          matchMessage: "",
-          transactional: false,
-        },
-        { transaction },
-      );
-
-      await db.Mentorship.create(
-        {
-          mentorId: mentorWithoutExpiringExams.id,
-          menteeId: mentee2.id,
-          status: "进行中",
-          expectedEndAt: new Date(Date.now() + 1000000000),
-          summaryRequired: true,
-          matchMessage: "",
-          transactional: false,
-        },
+      await db.InterviewFeedback.create(
+        { interviewId: interview.id, interviewerId: interviewer },
         { transaction },
       );
 
       await createAutoTasks(transaction);
 
-      const tasksForMentorWithExpiringExams = await db.Task.findAll({
-        where: { assigneeId: mentorWithExpiringExams.id },
-        transaction,
-      });
-
-      expect(tasksForMentorWithExpiringExams.length).to.equal(2);
-      const taskIds = tasksForMentorWithExpiringExams.map((t) => t.autoTaskId);
-      expect(taskIds).to.include("study-comms");
-      expect(taskIds).to.include("study-handbook");
-
-      const tasksForMentorWithoutExpiringExams = await db.Task.findAll({
-        where: { assigneeId: mentorWithoutExpiringExams.id },
-        transaction,
-      });
-
-      expect(tasksForMentorWithoutExpiringExams.length).to.equal(0);
+      expect(await openTasks(interviewer)).to.deep.equal([]);
     });
   });
 

@@ -4,26 +4,29 @@ import { Text } from "@chakra-ui/react";
 import { warningTextColor } from "theme/colors";
 import { okTextColor } from "theme/colors";
 import { actionRequiredTextColor } from "theme/colors";
-import { isExamExpired, isExamAboutToExpire } from "shared/exams";
+import {
+  getExamExpiryDate,
+  isExamAboutToExpire,
+  isExamExpired,
+} from "shared/exams";
 
 export default function ExamPassDateText({
   lastPassed,
-  expiryDays,
 }: {
   lastPassed: DateColumn | undefined;
-  expiryDays?: number;
 }) {
+  const expiry = getExamExpiryDate(lastPassed);
   return (
     <Text
       color={
-        isExamExpired(lastPassed, expiryDays)
+        isExamExpired(lastPassed)
           ? actionRequiredTextColor
-          : isExamAboutToExpire(lastPassed, expiryDays)
+          : isExamAboutToExpire(lastPassed)
             ? warningTextColor
             : okTextColor
       }
     >
-      {lastPassed ? prettifyDate(lastPassed) : "尚未通过"}
+      {expiry && lastPassed ? prettifyDate(lastPassed) : "尚未通过"}
     </Text>
   );
 }

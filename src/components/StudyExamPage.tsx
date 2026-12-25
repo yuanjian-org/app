@@ -6,6 +6,11 @@ import { prettifyDate } from "shared/strings/prettifyDate";
 import { sectionSpacing } from "theme/metrics";
 import { getStandaloneFormUrl } from "pages/form";
 import { useState } from "react";
+import {
+  formatExamExpiryDate,
+  getExamExpiryDate,
+  ExamStateKey,
+} from "shared/exams";
 import T from "components/T";
 
 export interface StudyExamPageProps {
@@ -16,7 +21,7 @@ export interface StudyExamPageProps {
     text: string;
   }>;
   examFormId: string;
-  examStateKey: "commsExam" | "handbookExam" | "menteeInterviewerExam";
+  examStateKey: ExamStateKey;
 }
 
 export default function StudyExamPage({
@@ -28,6 +33,8 @@ export default function StudyExamPage({
 }: StudyExamPageProps) {
   const { data: state } = trpcNext.users.getUserState.useQuery();
   const [loading, setLoading] = useState(false);
+  const lastPassed = state?.[examStateKey];
+  const expiry = getExamExpiryDate(lastPassed);
 
   const handleStartExam = async () => {
     setLoading(true);
@@ -93,12 +100,14 @@ export default function StudyExamPage({
               <T>上次评测通过时间：</T>
             </Text>
             <Text>
-              <b>
-                {state[examStateKey]
-                  ? prettifyDate(new Date(state[examStateKey] as string))
-                  : "无"}
-              </b>
+              <b>{expiry && lastPassed ? prettifyDate(lastPassed) : "无"}</b>
             </Text>
+            {expiry && (
+              <Text>
+                <T>评测结果有效期至北京时间</T>
+                {formatExamExpiryDate(expiry)}
+              </Text>
+            )}
           </>
         )}
       </VStack>

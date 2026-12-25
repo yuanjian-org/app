@@ -1,14 +1,44 @@
 import { z } from "zod";
 import { zMinUser } from "./User";
 import { zDateColumn } from "./DateColumn";
-import { prettifyDate } from "./strings/prettifyDate";
-import { defaultExamExpiryDays } from "./exams";
+import {
+  ExamStateKey,
+  formatExamExpiryDate,
+  getExamExpiryDate,
+  isExamExpired,
+} from "./exams";
 import { UserState } from "./UserState";
 import invariant from "./invariant";
-import moment from "moment";
 
 export const zAutoTaskId = z.enum(["study-comms", "study-handbook"]);
 export type AutoTaskId = z.infer<typeof zAutoTaskId>;
+
+/**
+ * Per auto task: the exam that completes it, the study page path, the task
+ * title, and the resource that requires the exam.
+ */
+export const autoTasks: Record<
+  AutoTaskId,
+  { exam: ExamStateKey; path: string; title: string; resource: string }
+> = {
+  "study-comms": {
+    exam: "commsExam",
+    path: "/study/comms",
+    title: "《学生通讯原则》自学与评测",
+    resource: "学生资料",
+  },
+  "study-handbook": {
+    exam: "handbookExam",
+    path: "/study/handbook",
+    title: "《社会导师手册》自学与评测",
+    resource: "学生资料",
+  },
+};
+
+/** @returns undefined if no auto task reminds users of the exam. */
+export function examToAutoTaskId(exam: ExamStateKey): AutoTaskId | undefined {
+  return zAutoTaskId.options.find((id) => autoTasks[id].exam === exam);
+}
 
 /**
  * There are two types of tasks:
@@ -47,37 +77,26 @@ export function getTaskMarkdown(
   if (t.autoTaskId === null) {
     invariant(t.markdown !== null, "both autoTaskId and markdown are null");
     return t.markdown;
-  } else if (
-    t.autoTaskId === "study-comms" ||
-    t.autoTaskId === "study-handbook"
-  ) {
-    const link =
-      t.autoTaskId === "study-comms"
-        ? `[《学生通讯原则》](${baseUrl}/study/comms)`
-        : `[《社会导师手册》](${baseUrl}/study/handbook)`;
-    const base = `${link}自学与评测`;
-    const examPassedAt =
-      t.autoTaskId === "study-comms"
-        ? assigneeState?.commsExam
-        : assigneeState?.handbookExam;
+  }
 
-    if (t.done || !assigneeState) {
-      return `请完成${base}。`;
-    } else if (!examPassedAt) {
-      // The user has never passed the exam.
-      return `请完成${base}，之后即可访问相关的学生资料。`;
-    } else {
-      // The user has passed the exam but about to expire.
-      const expiry = moment(examPassedAt).add(defaultExamExpiryDays, "days");
-      const expired = expiry.isBefore(moment());
-      return (
-        `${base}需每年完成一次。你的上次评测结果**${expired ? "已" : "将"}于` +
-        `${prettifyDate(expiry.toDate())}过期**。` +
-        `为确保继续访问学生资料，请尽早完成评测。`
-      );
-    }
+  const { exam, path, title, resource } = autoTasks[t.autoTaskId];
+  const base = `[${title}](${baseUrl}${path})`;
+  const examPassedAt = assigneeState?.[exam];
+  const expiry = getExamExpiryDate(examPassedAt);
+
+  if (t.done || !assigneeState) {
+    return `请完成${base}。`;
+  } else if (!expiry) {
+    // The user has never passed the exam (or the pass date is invalid).
+    return `请完成${base}，之后即可访问相关的${resource}。`;
   } else {
-    invariant(false, "invalid autoTaskId");
+    // The exam is about to expire or has expired.
+    const verb = isExamExpired(examPassedAt) ? "已" : "将";
+    return (
+      `${base}需每年完成一次。你的上次评测结果**${verb}于` +
+      `北京时间${formatExamExpiryDate(expiry)}过期**。` +
+      `为确保继续访问${resource}，请尽早完成评测。`
+    );
   }
 }
 

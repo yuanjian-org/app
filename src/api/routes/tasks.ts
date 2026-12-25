@@ -2,7 +2,14 @@ import { procedure, router } from "../trpc";
 import { authUser } from "../auth";
 import { z } from "zod";
 import db from "../database/db";
-import { AutoTaskId, isAutoTask, Task, zTask } from "../../shared/Task";
+import {
+  AutoTaskId,
+  autoTasks,
+  isAutoTask,
+  Task,
+  zAutoTaskId,
+  zTask,
+} from "../../shared/Task";
 import {
   taskAttributes,
   taskInclude,
@@ -17,6 +24,8 @@ import { zDateColumn } from "../../shared/DateColumn";
 import moment from "moment";
 import { Op, Transaction } from "sequelize";
 import { isExamAboutToExpire } from "../../shared/exams";
+import { features } from "../../shared/Features";
+import { UserState } from "../../shared/UserState";
 import { scheduleNotificationBeforeSavingData } from "./scheduledNotifications";
 import { whereMentorshipIsOngoing } from "./mentorships";
 import { isPermittedtoAccessMentee, isPermittedtoAccessMentor } from "./users";
@@ -298,31 +307,58 @@ export default router({
   getLastTasksUpdatedAt,
 });
 
+/**
+ * Opens exam auto tasks for mentors who need them, and closes pending ones
+ * that are no longer needed (exam passed, user out of scope, or exams
+ * disabled).
+ * - study-comms: mentors of ongoing mentorships
+ * - study-handbook: mentors of ongoing relational mentorships
+ */
 export async function createAutoTasks(transaction: Transaction) {
-  // Find all ongoing mentorships
-  const mentorships = await db.Mentorship.findAll({
-    where: whereMentorshipIsOngoing(),
-    attributes: [],
-    include: [
-      {
-        association: "mentor",
-        attributes: ["id", "state"],
-      },
-    ],
-    transaction,
-  });
+  const scope: Record<AutoTaskId, Set<string>> = {
+    "study-comms": new Set(),
+    "study-handbook": new Set(),
+  };
+  const states = new Map<string, UserState | null>();
 
-  // Create study-comms tasks
-  for (const m of mentorships) {
-    if (isExamAboutToExpire(m.mentor.state?.commsExam)) {
-      await createAutoTask(m.mentor.id, "study-comms", transaction);
+  if (features.exams) {
+    const mentorships = await db.Mentorship.findAll({
+      where: whereMentorshipIsOngoing(),
+      attributes: ["transactional"],
+      include: [{ association: "mentor", attributes: ["id", "state"] }],
+      transaction,
+    });
+    for (const { mentor, transactional } of mentorships) {
+      states.set(mentor.id, mentor.state);
+      scope["study-comms"].add(mentor.id);
+      if (!transactional) scope["study-handbook"].add(mentor.id);
     }
   }
 
-  // Create study-handbook tasks
-  for (const m of mentorships) {
-    if (isExamAboutToExpire(m.mentor.state?.handbookExam)) {
-      await createAutoTask(m.mentor.id, "study-handbook", transaction);
+  for (const autoTaskId of zAutoTaskId.options) {
+    const { exam } = autoTasks[autoTaskId];
+    const assigneeIds = [...scope[autoTaskId]].filter((id) =>
+      isExamAboutToExpire(states.get(id)?.[exam]),
+    );
+
+    await db.Task.update(
+      { done: true },
+      {
+        where: {
+          autoTaskId,
+          creatorId: null,
+          done: false,
+          // Op.notIn with an empty array matches nothing, so omit it.
+          ...(assigneeIds.length > 0 && {
+            assigneeId: { [Op.notIn]: assigneeIds },
+          }),
+        },
+        transaction,
+      },
+    );
+
+    for (const id of assigneeIds) {
+      await createAutoTask(id, autoTaskId, transaction);
     }
   }
 }

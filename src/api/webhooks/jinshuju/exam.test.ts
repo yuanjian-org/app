@@ -69,5 +69,21 @@ describe("exam webhook", () => {
       const updatedTask = await db.Task.findByPk(taskId, { transaction });
       void expect(updatedTask?.done).to.be.true;
     });
+
+    it("should not close auto tasks for the interviewer exam", async () => {
+      const formEntry = {
+        x_field_1: encodeXField(whiteLabel, "tester", userId),
+        exam_score: 110,
+      };
+
+      await submitExam(formEntry, "menteeInterviewerExam", 110, transaction);
+
+      const updatedUser = await db.User.findByPk(userId, { transaction });
+      expect(updatedUser?.state?.menteeInterviewerExam).to.be.a("string");
+
+      // The study-comms task must stay open.
+      const commsTask = await db.Task.findByPk(taskId, { transaction });
+      void expect(commsTask?.done).to.be.false;
+    });
   });
 });
