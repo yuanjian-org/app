@@ -332,6 +332,12 @@ export const KEY2_FILE_ADDRESSES_KEYS = Object.keys(
   zKey2FileAddresses.shape,
 ) as ReadonlyArray<keyof Key2FileAddresses>;
 
+export function getTxtDownloadUrl(addrs: FileAddresses): string | null {
+  return (
+    addrs?.find((addr) => addr.file_type === "txt")?.download_address ?? null
+  );
+}
+
 /**
  * Get record file download URLs given a meeting record id retrieved from
  * listRecords().

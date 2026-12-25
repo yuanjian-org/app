@@ -7,8 +7,7 @@ import { createMentorship } from "./mentorships";
 import { DateColumn } from "../../shared/DateColumn";
 import db from "../database/db";
 import createKudos from "./kudosInternal";
-import { saveSummaryIfNotExistImpl } from "./saveSummary";
-import { DISPLAYED_SUMMARY_KEY } from "./summaries";
+import { DISPLAYED_SUMMARY_KEY, saveSummariesIfNotExist } from "./summaries";
 import { createChatMessage, findOrCreateRoom } from "./chatsInternal";
 import User from "../../shared/User";
 import { createCalibration } from "./calibrations";
@@ -274,13 +273,14 @@ async function generateSummaries(groupId: string, t: Transaction) {
 
   for (const [idx, summary] of demo.summaries.entries()) {
     console.log(`Creating summary ${idx} for group ${groupId}...`);
-    await saveSummaryIfNotExistImpl(
-      `transcript-${groupId}-${idx}`,
-      groupId,
-      summary.startedAt,
-      summary.endedAt,
-      DISPLAYED_SUMMARY_KEY,
-      summary.md,
+    await saveSummariesIfNotExist(
+      {
+        transcriptId: `transcript-${groupId}-${idx}`,
+        groupId,
+        startedAt: summary.startedAt,
+        endedAt: summary.endedAt,
+      },
+      [{ key: DISPLAYED_SUMMARY_KEY, markdown: summary.md }],
       t,
     );
   }

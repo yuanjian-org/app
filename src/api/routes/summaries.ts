@@ -1,19 +1,16 @@
-import { hasSummary, saveSummaryIfNotExist } from "./saveSummary";
-
 import { procedure, router } from "../trpc";
 import { authUser } from "../auth";
 import { z } from "zod";
 import db from "../database/db";
 import {
   getKey2FileAddresses,
-  listRecords,
   getSpeakerStats,
-  FileAddresses,
+  getTmUserIds,
+  getTxtDownloadUrl,
   KEY2_FILE_ADDRESSES_KEYS,
   Key2FileAddresses,
+  listRecords,
   MeetingRecord,
-  SpeakerStats,
-  getTmUserIds,
 } from "../TencentMeeting";
 import {
   groupAttributes,
@@ -33,27 +30,26 @@ import {
 } from "../errors";
 import { checkPermissionForGroupHistory } from "./groups";
 import axios from "axios";
-import formatMeetingMinutes, {
-  formatSpeakerStats,
-} from "./formatMeetingMinutes";
+import { formatAiMinutesSummary } from "./formatMeetingMinutes";
 import { Op, Transaction } from "sequelize";
 import moment from "moment";
 import sequelize from "../database/sequelize";
 import User from "shared/User";
 import { isPermitted } from "../../shared/Role";
-import invariant from "shared/invariant";
 import pLimit from "p-limit";
 
 export { DISPLAYED_SUMMARY_KEY };
 
-export interface SummaryDescriptor {
-  groupId: string;
+export interface TranscriptMetadata {
   transcriptId: string;
-  key: string;
+  groupId: string;
   startedAt: number;
   endedAt: number;
-  url: string;
-  speakerStats: SpeakerStats;
+}
+
+export interface SummaryDraft {
+  key: string;
+  markdown: string;
 }
 
 /**
@@ -222,93 +218,101 @@ export default router({
   listDeleted,
 });
 
-/**
- * Download summaries from Tencent Meeting and save them locally.
- */
 // Max concurrent DB/network operations to avoid overwhelming
 // the Postgres connection pool.
 const DB_CONCURRENCY = 20;
 
-export async function downloadSummaries() {
-  const descs = await findMissingSummaries();
-  const limit = pLimit(DB_CONCURRENCY);
-  await Promise.all(
-    descs.map((desc) =>
-      limit(async () => {
-        // processRecordFile() handles DISPLAYED_SUMMARY_KEY and raw
-        // ai_ds_minutes directly.
-        invariant(
-          desc.key != DISPLAYED_SUMMARY_KEY,
-          `Key must not be displayed summary for ${desc.transcriptId}.`,
-        );
-        console.log(
-          `Downloading transcript ${desc.transcriptId}` + ` key ${desc.key}...`,
-        );
-        await saveSummaryIfNotExist(desc, await downloadUrl(desc.url));
-      }),
-    ),
-  );
-}
+const ALL_SUMMARY_KEYS: ReadonlyArray<string> = [
+  DISPLAYED_SUMMARY_KEY,
+  ...KEY2_FILE_ADDRESSES_KEYS,
+];
 
-export async function downloadUrl(url: string) {
-  return (await axios.get(url)).data;
-}
-
-/**
- * @returns null if the summary is empty.
- */
-export function formatAiMinutesSummary(
-  summary: string,
-  speakerStats: SpeakerStats,
-): string | null {
-  const minutes = formatMeetingMinutes(summary);
-  return minutes.length == 0
-    ? null
-    : formatSpeakerStats(speakerStats) + minutes;
-}
-
-/**
- * Returns summaries that 1) were created in the last 31 days (max query
- * range allowed by Tencent), and 2) don't exist locally.
- *
- * Note: URLs returned from Tencent API are valid only for a short period of time.
- */
-export async function findMissingSummaries(): Promise<SummaryDescriptor[]> {
-  console.log("findMissingSummaries()...");
-  const descs: SummaryDescriptor[] = [];
-  for (const tmUserId of await getTmUserIds()) {
-    await findMissingSummariesforTmUser(tmUserId, descs);
-  }
-  return descs;
-}
-
-export async function findMissingSummariesforTmUser(
-  tmUserId: string,
-  descs: SummaryDescriptor[],
+export async function saveSummariesIfNotExist(
+  { transcriptId, groupId, startedAt, endedAt }: TranscriptMetadata,
+  summaries: ReadonlyArray<SummaryDraft>,
+  transaction?: Transaction,
 ) {
+  if (summaries.length === 0) return;
+
+  const run = async (t: Transaction) => {
+    await db.Transcript.upsert(
+      {
+        id: transcriptId,
+        groupId,
+        startedAt,
+        endedAt,
+      },
+      { transaction: t },
+    );
+
+    for (const { key, markdown } of summaries) {
+      console.log(`Save transcript ${transcriptId} key ${key}`);
+      // Do NOT use `upsert` because user may have edited the summary after it
+      // is first created. Use `findOrCreate` to avoid races when the summary
+      // is already created.
+      const [, created] = await db.Summary.findOrCreate({
+        where: { transcriptId, key },
+        defaults: {
+          markdown,
+          initialLength: markdown.length,
+          deletedLength: 0,
+        },
+        transaction: t,
+      });
+
+      if (!created) {
+        console.log(
+          `Summary ${transcriptId} key ${key} already exists and will be ` +
+            "ignored.",
+        );
+      }
+    }
+  };
+
+  if (transaction) {
+    await run(transaction);
+  } else {
+    await sequelize.transaction(run);
+  }
+}
+
+export async function downloadUrl(url: string): Promise<string> {
+  return (await axios.get<string>(url)).data;
+}
+
+/**
+ * Download missing summaries from Tencent Meeting and save them locally.
+ */
+export async function downloadSummaries(transaction?: Transaction) {
+  console.log("downloadSummaries()...");
   const limit = pLimit(DB_CONCURRENCY);
-  await Promise.all(
-    (await listRecords(tmUserId))
+  for (const tmUserId of await getTmUserIds()) {
+    const readyRecords = (await listRecords(tmUserId)).filter(
       // Only interested in meetings that are ready to download.
-      .filter((record) => record.state === 3)
-      .map((record) => limit(() => processRecord(record, tmUserId, descs))),
-  );
+      (record) => record.state === 3 && Boolean(record.record_files?.length),
+    );
+    await Promise.all(
+      readyRecords.map((record) =>
+        limit(() => processRecord(record, tmUserId, transaction)),
+      ),
+    );
+  }
 }
 
 export async function processRecord(
   record: MeetingRecord,
   tmUserId: string,
-  descs: SummaryDescriptor[],
+  transaction?: Transaction,
 ) {
-  if (!record.record_files) return;
+  if (!record.record_files?.length) return;
 
   // Have start and end times cover all record files.
-  let startedAt = Number.MAX_VALUE;
-  let endedAt = Number.MIN_VALUE;
-  for (const file of record.record_files) {
-    startedAt = Math.min(startedAt, file.record_start_time);
-    endedAt = Math.max(endedAt, file.record_end_time);
-  }
+  const startedAt = Math.min(
+    ...record.record_files.map((file) => file.record_start_time),
+  );
+  const endedAt = Math.max(
+    ...record.record_files.map((file) => file.record_end_time),
+  );
 
   console.log(
     "Processing meeting_id",
@@ -334,20 +338,19 @@ export async function processRecord(
      * meeting URL and reuse it later, bypassing the platform.
      *
      * Since we don't know the exact end time of meetings, this filtering
-     * method doesn't guarantee accuracy. It is better than nothing never
-     * the less.
+     * method doesn't guarantee accuracy. It is better than nothing
+     * nevertheless.
      *
      * Note: We don't look at entries with null endedBefore only for
      * simplicity.
      */
     where: {
-      [Op.and]: [
-        { meetingId: record.meeting_id },
-        { createdAt: { [Op.lte]: new Date(startedAt) } },
-        { endedBefore: { [Op.gte]: new Date(endedAt) } },
-      ],
+      meetingId: record.meeting_id,
+      createdAt: { [Op.lte]: new Date(startedAt) },
+      endedBefore: { [Op.gte]: new Date(endedAt) },
     },
     attributes: ["groupId"],
+    transaction,
   });
 
   if (!history) {
@@ -358,33 +361,17 @@ export async function processRecord(
     return;
   }
 
-  const fileLimit = pLimit(DB_CONCURRENCY);
-  await Promise.all(
-    record.record_files.map((file) =>
-      fileLimit(async () => {
-        const transcriptId = file.record_file_id;
-        const speakerStats = await getSpeakerStats(
-          file.record_file_id,
-          tmUserId,
-        );
-        const key2addrs = await getKey2FileAddresses(
-          file.record_file_id,
-          tmUserId,
-        );
-
-        await processRecordFile({
-          groupId: history.groupId,
-          meetingRecordId: record.meeting_record_id,
-          transcriptId,
-          startedAt,
-          endedAt,
-          speakerStats,
-          key2addrs,
-          descs,
-        });
-      }),
-    ),
-  );
+  for (const file of record.record_files) {
+    await processRecordFile({
+      groupId: history.groupId,
+      meetingRecordId: record.meeting_record_id,
+      transcriptId: file.record_file_id,
+      startedAt,
+      endedAt,
+      tmUserId,
+      transaction,
+    });
+  }
 }
 
 async function processRecordFile({
@@ -393,73 +380,84 @@ async function processRecordFile({
   transcriptId,
   startedAt,
   endedAt,
-  speakerStats,
-  key2addrs,
-  descs,
-}: {
-  groupId: string;
+  tmUserId,
+  transaction,
+}: TranscriptMetadata & {
   meetingRecordId: string;
-  transcriptId: string;
-  startedAt: number;
-  endedAt: number;
-  speakerStats: SpeakerStats;
-  key2addrs: Key2FileAddresses;
-  descs: SummaryDescriptor[];
+  tmUserId: string;
+  transaction?: Transaction;
 }) {
+  const existingKeys = new Set(
+    (
+      await db.Summary.findAll({
+        where: { transcriptId },
+        attributes: ["key"],
+        transaction,
+      })
+    ).map((s) => s.key),
+  );
+  if (ALL_SUMMARY_KEYS.every((key) => existingKeys.has(key))) {
+    return;
+  }
+
   const logIds = (key: string) =>
     `record_id ${meetingRecordId} transcript/record_file_id ` +
     `${transcriptId} key ${key}`;
 
-  // @returns null if no valid addresses are found.
-  const newDesc = (addrs: FileAddresses, key: string) => {
-    if (!addrs) return null;
-    const ret: SummaryDescriptor[] = addrs
-      .filter((addr) => addr.file_type == "txt")
-      .map((addr) => ({
-        groupId,
-        transcriptId,
-        key,
-        speakerStats,
-        url: addr.download_address,
-        startedAt,
-        endedAt,
-      }));
-    if (ret.length == 0) {
+  const key2addrs = await getKey2FileAddresses(transcriptId, tmUserId);
+  const resolveTxtUrl = (key: keyof Key2FileAddresses): string | null => {
+    const addrs = key2addrs[key];
+    const url = getTxtDownloadUrl(addrs);
+    if (!url && addrs) {
       console.log(
         `No valid addresses for ${logIds(key)} (which is unexpected).`,
       );
-      return null;
-    } else {
-      return ret[0];
     }
+    return url;
   };
 
-  // Prefetch raw ai_ds_minutes so we can ignore recordings whose AI minutes
-  // are still generating or empty, then store the formatted summary under
-  // DISPLAYED_SUMMARY_KEY and the raw original under "ai_ds_minutes".
-  const rawDsDesc = newDesc(key2addrs.ai_ds_minutes, "ai_ds_minutes");
-  if (!rawDsDesc) return;
-  console.log(`Downloading ${logIds(rawDsDesc.key)}`);
-  const rawDsMinutes = await downloadUrl(rawDsDesc.url);
-  const formatted = formatAiMinutesSummary(rawDsMinutes, speakerStats);
-  if (!formatted) {
-    console.log(`Empty AI DS minutes summary for ${logIds(rawDsDesc.key)}`);
-    return;
-  }
-  await saveSummaryIfNotExist(
-    { ...rawDsDesc, key: DISPLAYED_SUMMARY_KEY },
-    formatted,
-  );
-  await saveSummaryIfNotExist(rawDsDesc, rawDsMinutes);
+  const summariesToSave: SummaryDraft[] = [];
+  const handledKeys = new Set(existingKeys);
 
-  // Enqueue remaining raw Tencent exports for archival using their API field
-  // names directly as summary keys.
-  for (const [key, addrs] of Object.entries(key2addrs)) {
-    if (key === "ai_ds_minutes") continue;
-    const siblingDesc = newDesc(addrs, key);
-    if (siblingDesc && !(await hasSummary(transcriptId, key))) {
-      console.log(`Pushing ${logIds(key)}`);
-      descs.push(siblingDesc);
+  // When the displayed summary is missing, prefetch raw ai_ds_minutes first
+  // so we ignore recordings whose AI minutes are still generating or empty,
+  // then store the formatted summary under DISPLAYED_SUMMARY_KEY and archive
+  // the raw export under "ai_ds_minutes".
+  if (!existingKeys.has(DISPLAYED_SUMMARY_KEY)) {
+    const rawDsUrl = resolveTxtUrl("ai_ds_minutes");
+    if (!rawDsUrl) return;
+
+    console.log(`Downloading ${logIds("ai_ds_minutes")}`);
+    const [rawDsMinutes, speakerStats] = await Promise.all([
+      downloadUrl(rawDsUrl),
+      getSpeakerStats(transcriptId, tmUserId),
+    ]);
+    const formatted = formatAiMinutesSummary(rawDsMinutes, speakerStats);
+    if (!formatted) {
+      console.log(`Empty AI DS minutes summary for ${logIds("ai_ds_minutes")}`);
+      return;
     }
+
+    summariesToSave.push({ key: DISPLAYED_SUMMARY_KEY, markdown: formatted });
+    if (!existingKeys.has("ai_ds_minutes")) {
+      summariesToSave.push({ key: "ai_ds_minutes", markdown: rawDsMinutes });
+    }
+    handledKeys.add("ai_ds_minutes");
   }
+
+  // Download remaining missing raw Tencent exports using their API field names
+  // directly as summary keys.
+  for (const key of KEY2_FILE_ADDRESSES_KEYS) {
+    if (handledKeys.has(key)) continue;
+    const url = resolveTxtUrl(key);
+    if (!url) continue;
+    console.log(`Downloading ${logIds(key)}`);
+    summariesToSave.push({ key, markdown: await downloadUrl(url) });
+  }
+
+  await saveSummariesIfNotExist(
+    { transcriptId, groupId, startedAt, endedAt },
+    summariesToSave,
+    transaction,
+  );
 }
