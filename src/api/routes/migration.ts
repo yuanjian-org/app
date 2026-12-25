@@ -4,15 +4,16 @@ import sequelize from "../database/sequelize";
 import meetingSequelize from "../database/meetingSequelize";
 import { procedure, router } from "../trpc";
 import { authIntegration } from "../auth";
+import { getKey2FileAddresses, getTmUserIds } from "../TencentMeeting";
 import formatMeetingMinutes, {
   isRawMeetingMinutes,
   SPEAKER_STATS_PREFIX,
 } from "./formatMeetingMinutes";
 import {
   AI_DS_MINUTES_KEY,
-  AI_MEETING_TRANSCRIPT_KEY,
   AI_MINUTES_SUMMARY_KEY,
-  MEETING_SUMMARY_KEY,
+  DISPLAYED_SUMMARY_KEY,
+  downloadUrl,
 } from "./summaries";
 
 export default router({
@@ -46,156 +47,229 @@ async function migrateData() {
   console.log("Migrating DB data...");
 
   await migrateShudongUpvotes();
-  await migrateAiDsMinutesSummaries();
+  await migrateDisplayedSummaries();
+  await restoreOriginalAiMinutes();
 }
 
-const SUBSTANTIAL_TRANSCRIPT_MIN_LENGTH = 100;
+// Keep HTTP deploy migrations comfortably under nginx's 60s proxy timeout.
+const RESTORE_TIME_BUDGET_MS = 40_000;
+const RESTORE_BATCH_SIZE = 10;
+const MAX_CONSECUTIVE_FAILURES = 20;
 
-/**
- * Migrates displayed meeting summaries to `AI_DS_MINUTES_KEY`:
- * 1. For transcripts that have `AI_MINUTES_SUMMARY_KEY` but no
- *    `AI_DS_MINUTES_KEY`, renames the key to `AI_DS_MINUTES_KEY`.
- * 2. For raw `AI_DS_MINUTES_KEY` rows, formats them into markdown (preserving
- *    any speaker stats prefix from a sibling `AI_MINUTES_SUMMARY_KEY` row).
- *    If a raw row is an empty placeholder on a real call with a substantial
- *    transcript, deletes it so `syncMeetings` can re-download it from Tencent;
- *    silent/short calls are left untouched.
- */
-async function migrateAiDsMinutesSummaries() {
-  const [results] = await sequelize.query(`
-    SELECT table_name
-    FROM information_schema.tables
-    WHERE table_name IN ('Summaries', 'Transcripts');
-  `);
+async function hasTables(names: string[]): Promise<boolean> {
+  const [results] = await sequelize.query(
+    `
+      SELECT table_name
+      FROM information_schema.tables
+      WHERE table_name IN (:names);
+    `,
+    { replacements: { names } },
+  );
   const tables = (
     results as Array<{ table_name?: string; TABLE_NAME?: string }>
   ).map((r) => r.table_name || r.TABLE_NAME);
+  return names.every((name) => tables.includes(name));
+}
 
-  if (!tables.includes("Summaries") || !tables.includes("Transcripts")) {
+/**
+ * Populates `DISPLAYED_SUMMARY_KEY` while leaving all Tencent archival keys
+ * (`AI_DS_MINUTES_KEY`, `AI_MINUTES_SUMMARY_KEY`, etc.) untouched:
+ * 1. Copies `AI_MINUTES_SUMMARY_KEY` as-is for transcripts without
+ *    `AI_DS_MINUTES_KEY`.
+ * 2. Formats non-empty `AI_DS_MINUTES_KEY` rows (preserving any speaker stats
+ *    prefix from sibling `AI_MINUTES_SUMMARY_KEY` rows).
+ */
+async function migrateDisplayedSummaries() {
+  if (!(await hasTables(["Summaries", "Transcripts"]))) {
     return;
   }
 
-  // 1. Migrate legacy `AI_MINUTES_SUMMARY_KEY` rows when `AI_DS_MINUTES_KEY`
-  //    is absent (e.g. older recordings before Tencent added `ai_ds_minutes`).
+  // 1. Copy `AI_MINUTES_SUMMARY_KEY` as-is when `AI_DS_MINUTES_KEY` is absent.
   await sequelize.query(
     `
-      UPDATE "Summaries" s
-      SET "key" = :dsKey
-      WHERE s."key" = :oldKey
+      INSERT INTO "Summaries" (
+        "transcriptId", "key", "markdown", "initialLength", "deletedLength",
+        "createdAt", "updatedAt"
+      )
+      SELECT
+        s."transcriptId", :displayedKey, s."markdown", s."initialLength",
+        s."deletedLength", s."createdAt", s."updatedAt"
+      FROM "Summaries" s
+      WHERE s."key" = :aiKey
         AND NOT EXISTS (
           SELECT 1 FROM "Summaries" ds
           WHERE ds."transcriptId" = s."transcriptId"
             AND ds."key" = :dsKey
-        );
+        )
+      ON CONFLICT ("transcriptId", "key") DO NOTHING;
     `,
     {
       replacements: {
+        displayedKey: DISPLAYED_SUMMARY_KEY,
+        aiKey: AI_MINUTES_SUMMARY_KEY,
         dsKey: AI_DS_MINUTES_KEY,
-        oldKey: AI_MINUTES_SUMMARY_KEY,
       },
     },
   );
 
-  // 2. Format any raw `AI_DS_MINUTES_KEY` rows in place.
-  const rawCandidates = await db.Summary.findAll({
+  // 2. Format `AI_DS_MINUTES_KEY` rows into `DISPLAYED_SUMMARY_KEY`.
+  const dsRows = await db.Summary.findAll({
     where: {
       key: AI_DS_MINUTES_KEY,
-      [Op.or]: [
-        { markdown: { [Op.like]: "会议摘要%" } },
-        { markdown: { [Op.like]: "会议待办%" } },
-      ],
+      [Op.and]: sequelize.literal(
+        `NOT EXISTS (` +
+          `SELECT 1 FROM "Summaries" d ` +
+          `WHERE d."transcriptId" = "Summary"."transcriptId" ` +
+          `AND d."key" = ${sequelize.escape(DISPLAYED_SUMMARY_KEY)}` +
+          `)`,
+      ),
     },
-    attributes: ["transcriptId", "markdown", "deletedLength"],
+    attributes: ["transcriptId", "markdown"],
   });
 
-  const rawRows = rawCandidates.filter((r) => isRawMeetingMinutes(r.markdown));
-  if (rawRows.length === 0) {
+  if (dsRows.length === 0) {
     return;
   }
 
-  const transcriptIds = rawRows.map((r) => r.transcriptId);
-  const siblings = await db.Summary.findAll({
+  const aiSiblings = await db.Summary.findAll({
     where: {
-      transcriptId: { [Op.in]: transcriptIds },
-      key: {
-        [Op.in]: [
-          AI_MINUTES_SUMMARY_KEY,
-          AI_MEETING_TRANSCRIPT_KEY,
-          MEETING_SUMMARY_KEY,
-        ],
-      },
+      transcriptId: { [Op.in]: dsRows.map((r) => r.transcriptId) },
+      key: AI_MINUTES_SUMMARY_KEY,
     },
-    attributes: ["transcriptId", "key", "markdown"],
+    attributes: ["transcriptId", "markdown"],
   });
-
   const speakerPrefixByTranscript = new Map<string, string>();
-  const hasRealTranscript = new Set<string>();
-  for (const s of siblings) {
-    if (s.key === AI_MINUTES_SUMMARY_KEY) {
-      const match = s.markdown.match(SPEAKER_STATS_PREFIX);
-      if (match) {
-        speakerPrefixByTranscript.set(s.transcriptId, match[0]);
-      }
-    } else if (s.markdown.trim().length > SUBSTANTIAL_TRANSCRIPT_MIN_LENGTH) {
-      hasRealTranscript.add(s.transcriptId);
+  for (const s of aiSiblings) {
+    const match = s.markdown.match(SPEAKER_STATS_PREFIX);
+    if (match) {
+      speakerPrefixByTranscript.set(s.transcriptId, match[0]);
     }
   }
 
-  const rowsToUpdate: Array<{
+  const toCreate: Array<{
     transcriptId: string;
+    key: string;
     markdown: string;
-    updateInitialLength: boolean;
+    initialLength: number;
+    deletedLength: number;
   }> = [];
-  const emptyRealTranscriptIds: string[] = [];
 
-  for (const row of rawRows) {
+  for (const row of dsRows) {
     const formatted = formatMeetingMinutes(row.markdown);
     if (formatted.length === 0) {
-      if (hasRealTranscript.has(row.transcriptId)) {
-        emptyRealTranscriptIds.push(row.transcriptId);
-      }
       continue;
     }
-
     const speakerPrefix = speakerPrefixByTranscript.get(row.transcriptId) ?? "";
-    rowsToUpdate.push({
+    const markdown = speakerPrefix + formatted;
+    toCreate.push({
       transcriptId: row.transcriptId,
-      markdown: speakerPrefix + formatted,
-      updateInitialLength: row.deletedLength === 0,
+      key: DISPLAYED_SUMMARY_KEY,
+      markdown,
+      initialLength: markdown.length,
+      deletedLength: 0,
     });
   }
 
-  if (rowsToUpdate.length === 0 && emptyRealTranscriptIds.length === 0) {
+  if (toCreate.length > 0) {
+    await db.Summary.bulkCreate(toCreate, { ignoreDuplicates: true });
+  }
+}
+
+/**
+ * Restores original raw `ai_minutes` content from Tencent Meeting API for
+ * `AI_MINUTES_SUMMARY_KEY` rows that still hold formatted markdown, newest
+ * first, within a bounded time budget.
+ */
+export async function restoreOriginalAiMinutes() {
+  if (!process.env.TM_SECRET_ID || !process.env.TM_SECRET_KEY) {
+    return;
+  }
+  if (!(await hasTables(["Summaries", "Transcripts", "MeetingSlots"]))) {
     return;
   }
 
-  await sequelize.transaction(async (transaction) => {
-    for (const {
-      transcriptId,
-      markdown,
-      updateInitialLength,
-    } of rowsToUpdate) {
-      await db.Summary.update(
-        updateInitialLength
-          ? { markdown, initialLength: markdown.length }
-          : { markdown },
-        {
-          where: { transcriptId, key: AI_DS_MINUTES_KEY },
-          transaction,
-        },
-      );
+  const tmUserIds = await getTmUserIds();
+  if (tmUserIds.length === 0) {
+    return;
+  }
+
+  const rows = await db.Summary.findAll({
+    where: {
+      key: AI_MINUTES_SUMMARY_KEY,
+      [Op.not]: {
+        [Op.or]: [
+          { markdown: { [Op.like]: "会议摘要%" } },
+          { markdown: { [Op.like]: "会议待办%" } },
+        ],
+      },
+    },
+    include: [
+      {
+        model: db.Transcript,
+        attributes: ["startedAt"],
+        required: true,
+      },
+    ],
+    attributes: ["transcriptId", "markdown"],
+    order: [[{ model: db.Transcript, as: "transcript" }, "startedAt", "DESC"]],
+  });
+
+  const formattedRows = rows.filter((r) => !isRawMeetingMinutes(r.markdown));
+  if (formattedRows.length === 0) {
+    return;
+  }
+
+  console.log(
+    `Restoring raw ${AI_MINUTES_SUMMARY_KEY} for up to ` +
+      `${formattedRows.length} transcript(s)...`,
+  );
+
+  const deadline = Date.now() + RESTORE_TIME_BUDGET_MS;
+  let consecutiveFailures = 0;
+
+  for (let i = 0; i < formattedRows.length; i += RESTORE_BATCH_SIZE) {
+    if (
+      Date.now() >= deadline ||
+      consecutiveFailures >= MAX_CONSECUTIVE_FAILURES
+    ) {
+      break;
     }
 
-    if (emptyRealTranscriptIds.length > 0) {
-      await db.Summary.destroy({
-        where: {
-          transcriptId: { [Op.in]: emptyRealTranscriptIds },
-          key: AI_DS_MINUTES_KEY,
-        },
-        transaction,
-      });
+    const batch = formattedRows.slice(i, i + RESTORE_BATCH_SIZE);
+    const outcomes = await Promise.all(
+      batch.map((row) => restoreSingleAiMinutes(row.transcriptId, tmUserIds)),
+    );
+    for (const ok of outcomes) {
+      consecutiveFailures = ok ? 0 : consecutiveFailures + 1;
     }
-  });
+  }
+}
+
+async function restoreSingleAiMinutes(
+  transcriptId: string,
+  tmUserIds: string[],
+): Promise<boolean> {
+  for (const tmUserId of tmUserIds) {
+    try {
+      const addrs = await getKey2FileAddresses(transcriptId, tmUserId);
+      const txt = addrs.ai_minutes?.find((a) => a.file_type === "txt");
+      if (!txt) {
+        return false;
+      }
+      const raw = await downloadUrl(txt.download_address);
+      if (typeof raw !== "string" || !isRawMeetingMinutes(raw)) {
+        return false;
+      }
+      await db.Summary.update(
+        { markdown: raw, initialLength: raw.length, deletedLength: 0 },
+        { where: { transcriptId, key: AI_MINUTES_SUMMARY_KEY } },
+      );
+      return true;
+    } catch {
+      continue;
+    }
+  }
+  return false;
 }
 
 /**
@@ -204,20 +278,11 @@ async function migrateAiDsMinutesSummaries() {
  * column once ShudongReactions exists.
  */
 async function migrateShudongUpvotes() {
-  const [results] = await sequelize.query(`
-    SELECT table_name
-    FROM information_schema.tables
-    WHERE table_name IN ('ShudongUpvotes', 'ShudongReactions');
-  `);
-  const tables = (
-    results as Array<{ table_name?: string; TABLE_NAME?: string }>
-  ).map((r) => r.table_name || r.TABLE_NAME);
-
-  if (!tables.includes("ShudongReactions")) {
+  if (!(await hasTables(["ShudongReactions"]))) {
     return;
   }
 
-  if (tables.includes("ShudongUpvotes")) {
+  if (await hasTables(["ShudongUpvotes"])) {
     await sequelize.query(`
       INSERT INTO "ShudongReactions" (
         "postId", "userId", "emoji", "createdAt", "updatedAt"

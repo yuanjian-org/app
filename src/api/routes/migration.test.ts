@@ -1,14 +1,16 @@
+import axios from "axios";
 import crypto from "crypto";
 import { expect } from "chai";
 import sinon from "sinon";
 import db from "../database/db";
 import sequelize from "../database/sequelize";
 import meetingSequelize from "../database/meetingSequelize";
-import { migrateDatabase } from "./migration";
+import * as tencentMeetingModule from "../TencentMeeting";
+import { migrateDatabase, restoreOriginalAiMinutes } from "./migration";
 import {
   AI_DS_MINUTES_KEY,
-  AI_MEETING_TRANSCRIPT_KEY,
   AI_MINUTES_SUMMARY_KEY,
+  DISPLAYED_SUMMARY_KEY,
   MEETING_SUMMARY_KEY,
 } from "./summaries";
 
@@ -128,14 +130,13 @@ describe("migration.ts", () => {
       }
     });
 
-    it("should migrate AI DS minutes and legacy summary keys", async () => {
+    it("migrates displayed summaries and restores raw AI minutes", async () => {
       const group = await db.Group.create({
         name: `Migration Summary Group ${crypto.randomUUID()}`,
         public: true,
       });
       const rawDsTranscriptId = `migration-raw-ds-${crypto.randomUUID()}`;
       const legacyTranscriptId = `migration-legacy-${crypto.randomUUID()}`;
-      const emptyRealId = `migration-empty-real-${crypto.randomUUID()}`;
       const silentTranscriptId = `migration-silent-${crypto.randomUUID()}`;
       const now = new Date();
 
@@ -149,19 +150,13 @@ describe("migration.ts", () => {
         {
           id: legacyTranscriptId,
           groupId: group.id,
-          startedAt: now,
-          endedAt: now,
-        },
-        {
-          id: emptyRealId,
-          groupId: group.id,
-          startedAt: now,
+          startedAt: new Date(now.getTime() - 1000),
           endedAt: now,
         },
         {
           id: silentTranscriptId,
           groupId: group.id,
-          startedAt: now,
+          startedAt: new Date(now.getTime() - 2000),
           endedAt: now,
         },
       ]);
@@ -176,7 +171,6 @@ describe("migration.ts", () => {
         "发言时长（分钟)：张三：30\n### 会议摘要\n\n**历史会议**\n\n内容。";
       const emptyRawDsMarkdown =
         "会议摘要\n\n\n\n会议待办\n\n暂无会议待办\n\n内容由 AI 生成，仅供参考";
-      const realTranscriptText = "侯杰(00:00:18): ".repeat(20);
 
       await db.Summary.bulkCreate([
         {
@@ -198,21 +192,7 @@ describe("migration.ts", () => {
           key: AI_MINUTES_SUMMARY_KEY,
           markdown: legacyFormattedMarkdown,
           initialLength: legacyFormattedMarkdown.length,
-          deletedLength: 0,
-        },
-        {
-          transcriptId: emptyRealId,
-          key: AI_DS_MINUTES_KEY,
-          markdown: emptyRawDsMarkdown,
-          initialLength: emptyRawDsMarkdown.length,
-          deletedLength: 0,
-        },
-        {
-          transcriptId: emptyRealId,
-          key: AI_MEETING_TRANSCRIPT_KEY,
-          markdown: realTranscriptText,
-          initialLength: realTranscriptText.length,
-          deletedLength: 0,
+          deletedLength: 5,
         },
         {
           transcriptId: silentTranscriptId,
@@ -230,71 +210,107 @@ describe("migration.ts", () => {
         },
       ]);
 
+      const prevSecretId = process.env.TM_SECRET_ID;
+      const prevSecretKey = process.env.TM_SECRET_KEY;
+
       try {
+        // Without TM credentials, migration populates DISPLAYED_SUMMARY_KEY
+        // cleanly without touching raw archival keys.
+        delete process.env.TM_SECRET_ID;
+        delete process.env.TM_SECRET_KEY;
         await migrateDatabase();
 
-        // 1. Raw AI DS Minutes formatted with speaker stats preserved.
-        const formattedDs = await db.Summary.findOne({
-          where: { transcriptId: rawDsTranscriptId, key: AI_DS_MINUTES_KEY },
+        // 1. Displayed summary formatted from AI DS Minutes with speaker stats;
+        //    AI_DS_MINUTES_KEY itself stays raw and unmodified.
+        const displayedFromDs = await db.Summary.findOne({
+          where: {
+            transcriptId: rawDsTranscriptId,
+            key: DISPLAYED_SUMMARY_KEY,
+          },
         });
-        expect(formattedDs?.markdown).to.equal(
+        expect(displayedFromDs?.markdown).to.equal(
           "发言时长（分钟)：小明：20，小红：15\n" +
             "### 会议摘要\n\n\n本次会议讨论了进展。\n\n\n" +
             "**核心议题**\n\n\n- 推进实验。",
         );
-        expect(formattedDs?.initialLength).to.equal(
-          formattedDs?.markdown.length,
-        );
-
-        // 2. Legacy AI_MINUTES_SUMMARY_KEY renamed to AI_DS_MINUTES_KEY.
-        const migratedLegacy = await db.Summary.findOne({
-          where: { transcriptId: legacyTranscriptId, key: AI_DS_MINUTES_KEY },
+        const untouchedRawDs = await db.Summary.findOne({
+          where: { transcriptId: rawDsTranscriptId, key: AI_DS_MINUTES_KEY },
         });
-        expect(migratedLegacy?.markdown).to.equal(legacyFormattedMarkdown);
-        const oldLegacyKey = await db.Summary.findOne({
+        expect(untouchedRawDs?.markdown).to.equal(rawDsMarkdown);
+
+        // 2. Legacy meeting without AI_DS_MINUTES_KEY copies AI_MINUTES as-is.
+        const displayedLegacy = await db.Summary.findOne({
           where: {
             transcriptId: legacyTranscriptId,
-            key: AI_MINUTES_SUMMARY_KEY,
+            key: DISPLAYED_SUMMARY_KEY,
           },
         });
-        void expect(oldLegacyKey).to.be.null;
+        expect(displayedLegacy?.markdown).to.equal(legacyFormattedMarkdown);
+        expect(displayedLegacy?.deletedLength).to.equal(5);
 
-        // 3. Empty raw AI DS Minutes on real call deleted for backfill,
-        //    while Transcript and AI Transcript are preserved.
-        const emptyRealDs = await db.Summary.findOne({
+        // 3. Silent call left untouched (no DISPLAYED_SUMMARY_KEY created).
+        const silentDisplayed = await db.Summary.findOne({
           where: {
-            transcriptId: emptyRealId,
-            key: AI_DS_MINUTES_KEY,
+            transcriptId: silentTranscriptId,
+            key: DISPLAYED_SUMMARY_KEY,
           },
         });
-        void expect(emptyRealDs).to.be.null;
-        const keptRealTranscript = await db.Summary.findOne({
-          where: {
-            transcriptId: emptyRealId,
-            key: AI_MEETING_TRANSCRIPT_KEY,
-          },
-        });
-        expect(keptRealTranscript?.markdown).to.equal(realTranscriptText);
-
-        // 4. Silent/short call left untouched.
+        void expect(silentDisplayed).to.be.null;
         const silentDs = await db.Summary.findOne({
           where: { transcriptId: silentTranscriptId, key: AI_DS_MINUTES_KEY },
         });
         expect(silentDs?.markdown).to.equal(emptyRawDsMarkdown);
 
-        // 5. Idempotency: re-running migrateDatabase keeps results unchanged.
-        await migrateDatabase();
-        const formattedDsAfterRerun = await db.Summary.findOne({
-          where: { transcriptId: rawDsTranscriptId, key: AI_DS_MINUTES_KEY },
+        // 4. Restore raw AI_MINUTES_SUMMARY_KEY from Tencent API while leaving
+        //    DISPLAYED_SUMMARY_KEY intact.
+        process.env.TM_SECRET_ID = "test-id";
+        process.env.TM_SECRET_KEY = "test-key";
+        sinon.stub(tencentMeetingModule, "getTmUserIds").resolves(["h1"]);
+        const getAddrsStub = sinon.stub(
+          tencentMeetingModule,
+          "getKey2FileAddresses",
+        );
+        getAddrsStub.withArgs(rawDsTranscriptId, "h1").resolves({
+          ai_minutes: [
+            { file_type: "txt", download_address: "http://example.com/raw1" },
+          ],
         });
-        expect(formattedDsAfterRerun?.markdown).to.equal(formattedDs?.markdown);
+        getAddrsStub
+          .withArgs(legacyTranscriptId, "h1")
+          .rejects(new Error("expired"));
+
+        const restoredRawAi = "会议摘要\n\n原始标题\n原始正文。";
+        sinon
+          .stub(axios, "get")
+          .withArgs("http://example.com/raw1")
+          .resolves({ data: restoredRawAi });
+
+        await restoreOriginalAiMinutes();
+
+        const restoredAi = await db.Summary.findOne({
+          where: {
+            transcriptId: rawDsTranscriptId,
+            key: AI_MINUTES_SUMMARY_KEY,
+          },
+        });
+        expect(restoredAi?.markdown).to.equal(restoredRawAi);
+
+        // Expired legacy AI_MINUTES_SUMMARY_KEY remains intact, and its
+        // DISPLAYED_SUMMARY_KEY copy is untouched.
+        const stillLegacy = await db.Summary.findOne({
+          where: {
+            transcriptId: legacyTranscriptId,
+            key: AI_MINUTES_SUMMARY_KEY,
+          },
+        });
+        expect(stillLegacy?.markdown).to.equal(legacyFormattedMarkdown);
       } finally {
-        const ids = [
-          rawDsTranscriptId,
-          legacyTranscriptId,
-          emptyRealId,
-          silentTranscriptId,
-        ];
+        if (prevSecretId === undefined) delete process.env.TM_SECRET_ID;
+        else process.env.TM_SECRET_ID = prevSecretId;
+        if (prevSecretKey === undefined) delete process.env.TM_SECRET_KEY;
+        else process.env.TM_SECRET_KEY = prevSecretKey;
+
+        const ids = [rawDsTranscriptId, legacyTranscriptId, silentTranscriptId];
         await db.Summary.destroy({ where: { transcriptId: ids } });
         await db.Transcript.destroy({ where: { id: ids } });
         await db.Group.destroy({ where: { id: group.id } });

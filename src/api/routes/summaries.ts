@@ -30,6 +30,7 @@ import User from "shared/User";
 import invariant from "shared/invariant";
 import pLimit from "p-limit";
 
+export const DISPLAYED_SUMMARY_KEY = "Displayed Summary";
 export const AI_MINUTES_SUMMARY_KEY = "智能纪要";
 export const AI_MEETING_TRANSCRIPT_KEY = "AI Transcript";
 export const MEETING_SUMMARY_KEY = "Meeting Summary";
@@ -91,12 +92,12 @@ export async function listImpl(
   await checkTranscriptPermission(me, transcriptId, transaction);
 
   const s = await db.Summary.findOne({
-    where: { transcriptId, key: AI_DS_MINUTES_KEY },
+    where: { transcriptId, key: DISPLAYED_SUMMARY_KEY },
     attributes: summaryAttributes,
     transaction,
   });
 
-  // If no AI DS minutes summary is found, return a dummy summary.
+  // If no displayed summary is found, return a dummy summary.
   const dummyMarkdown = "无会议纪要";
   return s
     ? [s]
@@ -196,22 +197,23 @@ export default router({
 const DB_CONCURRENCY = 20;
 
 // Look back up to 120 days when backfilling existing transcripts that have a
-// real transcript saved but are missing `AI_DS_MINUTES_KEY` (e.g. outside the
-// 7-day `listRecords` window).
+// real transcript saved but are missing `DISPLAYED_SUMMARY_KEY` (e.g. outside
+// the 7-day `listRecords` window).
 const BACKFILL_LOOKBACK_DAYS = 120;
 const SUBSTANTIAL_TRANSCRIPT_MIN_LENGTH = 100;
 
 export async function downloadSummaries() {
   const descs = await findMissingSummaries();
-  await backfillMissingAiDsMinutes(descs);
+  await backfillMissingDisplayedSummaries(descs);
   const limit = pLimit(DB_CONCURRENCY);
   await Promise.all(
     descs.map((desc) =>
       limit(async () => {
-        // processRecordFile() should have already handled AI DS minutes.
+        // processRecordFile() handles DISPLAYED_SUMMARY_KEY and raw
+        // AI_DS_MINUTES_KEY directly.
         invariant(
-          desc.key != AI_DS_MINUTES_KEY,
-          `Key must not be AI DS minutes for ${desc.transcriptId}.`,
+          desc.key != DISPLAYED_SUMMARY_KEY,
+          `Key must not be displayed summary for ${desc.transcriptId}.`,
         );
         console.log(
           `Downloading transcript ${desc.transcriptId}` + ` key ${desc.key}...`,
@@ -405,26 +407,25 @@ async function processRecordFile({
     }
   };
 
-  // Prefetch AI DS minutes summary so that we can test and ignore transcripts
-  // that have empty AI minutes (either still generating or no meaningful
-  // content was recorded).
-  const desc = newDesc(key2addrs.ai_ds_minutes, AI_DS_MINUTES_KEY);
-  if (!desc) return;
-  console.log(`Downloading ${logIds(desc.key)}`);
-  const summary = await downloadUrl(desc.url);
-  const formatted = formatAiMinutesSummary(summary, desc.speakerStats);
+  // Prefetch raw AI DS minutes so we can ignore recordings whose AI minutes
+  // are still generating or empty, then store the formatted summary under
+  // DISPLAYED_SUMMARY_KEY and the raw original under AI_DS_MINUTES_KEY.
+  const rawDsDesc = newDesc(key2addrs.ai_ds_minutes, AI_DS_MINUTES_KEY);
+  if (!rawDsDesc) return;
+  console.log(`Downloading ${logIds(rawDsDesc.key)}`);
+  const rawDsMinutes = await downloadUrl(rawDsDesc.url);
+  const formatted = formatAiMinutesSummary(rawDsMinutes, speakerStats);
   if (!formatted) {
-    console.log(`Empty AI DS minutes summary for ${logIds(desc.key)}`);
+    console.log(`Empty AI DS minutes summary for ${logIds(rawDsDesc.key)}`);
     return;
   }
-  await saveSummaryIfNotExist(desc, formatted);
+  await saveSummaryIfNotExist(
+    { ...rawDsDesc, key: DISPLAYED_SUMMARY_KEY },
+    formatted,
+  );
+  await saveSummaryIfNotExist(rawDsDesc, rawDsMinutes);
 
-  /**
-   * Enqueue download of remaining summaries. These files are saved but
-   * inaccessible to users. Note that even if the AI DS minutes summary is
-   * already saved, other summaries may still be missing (e.g. if the process
-   * was aborted after AI DS minutes summary was saved).
-   */
+  // Enqueue remaining raw Tencent exports for archival.
   const push = async (addrs: FileAddresses, key: string) => {
     const siblingDesc = newDesc(addrs, key);
     if (siblingDesc && !(await hasSummary(transcriptId, key))) {
@@ -441,12 +442,12 @@ async function processRecordFile({
 }
 
 /**
- * Recovers missing `AI_DS_MINUTES_KEY` summaries (and any missing sibling
- * files) for existing transcripts that already have a substantial transcript
- * saved, querying Tencent Meeting directly by `record_file_id` so recordings
- * older than the 7-day `listRecords()` window can also be restored.
+ * Recovers missing `DISPLAYED_SUMMARY_KEY` summaries (and any missing raw
+ * sibling files) for existing transcripts that already have a substantial
+ * transcript saved, querying Tencent Meeting directly by `record_file_id` so
+ * recordings older than the 7-day `listRecords()` window can also be restored.
  */
-export async function backfillMissingAiDsMinutes(
+export async function backfillMissingDisplayedSummaries(
   descs: SummaryDescriptor[],
   transaction?: Transaction,
 ) {
@@ -459,7 +460,7 @@ export async function backfillMissingAiDsMinutes(
           `NOT EXISTS (` +
             `SELECT 1 FROM "Summaries" s ` +
             `WHERE s."transcriptId" = "Transcript"."id" ` +
-            `AND s."key" = ${sequelize.escape(AI_DS_MINUTES_KEY)}` +
+            `AND s."key" = ${sequelize.escape(DISPLAYED_SUMMARY_KEY)}` +
             `)`,
         ),
         sequelize.literal(
@@ -489,7 +490,7 @@ export async function backfillMissingAiDsMinutes(
   }
 
   console.log(
-    `Backfilling ${transcripts.length} transcript(s) missing AI DS minutes...`,
+    `Backfilling ${transcripts.length} transcript(s) missing summaries...`,
   );
 
   const limit = pLimit(DB_CONCURRENCY);
