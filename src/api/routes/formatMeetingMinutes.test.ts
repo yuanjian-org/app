@@ -1,5 +1,7 @@
 import { expect } from "chai";
-import formatMeetingMinutes from "./formatMeetingMinutes";
+import formatMeetingMinutes, {
+  cleanFormattedAiMinutes,
+} from "./formatMeetingMinutes";
 
 describe("formatMeetingMinutes", () => {
   it("should produce expected output", () => {
@@ -84,5 +86,179 @@ describe("formatMeetingMinutes", () => {
     const input = `会议摘要`;
     const expected = ``;
     expect(formatMeetingMinutes(input)).is.equal(expected);
+  });
+
+  it("should return empty string for new AI disclaimer when empty", () => {
+    const input = `会议摘要
+
+
+
+会议待办
+
+暂无会议待办
+
+内容由 AI 生成，仅供参考
+`;
+
+    expect(formatMeetingMinutes(input)).is.equal("");
+  });
+
+  it("should strip new AI disclaimer and omit empty todo heading", () => {
+    const input =
+      "会议摘要\r\n\r\n" +
+      "职业规划讨论\r\n" +
+      "讨论了秋招准备。\r\n\r\n" +
+      "会议待办\r\n\r\n" +
+      "暂无会议待办\r\n\r\n" +
+      "内容由 AI 生成，仅供参考\r\n";
+
+    const expected = `### 会议摘要
+
+
+**职业规划讨论**
+
+讨论了秋招准备。`;
+
+    expect(formatMeetingMinutes(input)).is.equal(expected);
+  });
+
+  it("should strip new AI disclaimer from non-empty todos", () => {
+    const input = `会议摘要
+
+职业规划讨论
+讨论了秋招准备。
+
+会议待办
+
+· 准备简历
+
+内容由AI生成，仅供参考。`;
+
+    const expected = `### 会议待办
+
+
+* 准备简历
+
+
+### 会议摘要
+
+
+**职业规划讨论**
+
+讨论了秋招准备。`;
+
+    expect(formatMeetingMinutes(input)).is.equal(expected);
+  });
+  it("should ignore future standalone AI disclaimers in todo section", () => {
+    const input = `会议摘要
+
+
+
+会议待办
+
+暂无会议待办
+
+本纪要由腾讯元宝 AI 生成`;
+
+    expect(formatMeetingMinutes(input)).is.equal("");
+  });
+});
+
+describe("cleanFormattedAiMinutes", () => {
+  it("should return empty string for disclaimer-only formatted minutes", () => {
+    const input = `### 会议待办
+
+
+内容由 AI 生成，仅供参考
+
+
+### 会议摘要`;
+
+    expect(cleanFormattedAiMinutes(input)).is.equal("");
+  });
+
+  it("should return empty for speaker stats and disclaimer only", () => {
+    const input =
+      "发言时长（分钟)：小明：1\n" +
+      "### 会议待办\n\n\n" +
+      "内容由 AI 生成，仅供参考\n\n\n" +
+      "### 会议摘要";
+
+    expect(cleanFormattedAiMinutes(input)).is.equal("");
+  });
+
+  it("should return empty string for bolded disclaimer under summary", () => {
+    const input = `### 会议摘要
+
+
+**内容由 AI 生成，仅供参考**`;
+
+    expect(cleanFormattedAiMinutes(input)).is.equal("");
+  });
+
+  it("should strip disclaimer while preserving todos and summary", () => {
+    const input = `发言时长（分钟)：小明：30
+### 会议待办
+
+
+* 准备简历
+
+
+内容由 AI 生成，仅供参考
+
+
+### 会议摘要
+
+
+**职业规划**
+
+讨论了秋招计划。`;
+
+    const expected = `发言时长（分钟)：小明：30
+### 会议待办
+
+
+* 准备简历
+
+
+### 会议摘要
+
+
+**职业规划**
+
+讨论了秋招计划。`;
+
+    expect(cleanFormattedAiMinutes(input)).is.equal(expected);
+  });
+
+  it("should strip disclaimer and empty todo heading with summary", () => {
+    const input = `发言时长（分钟)：小明：30
+### 会议待办
+
+
+内容由 AI 生成，仅供参考
+
+
+### 会议摘要
+
+
+**职业规划**
+
+讨论了秋招计划。`;
+
+    const expected = `发言时长（分钟)：小明：30
+### 会议摘要
+
+
+**职业规划**
+
+讨论了秋招计划。`;
+
+    expect(cleanFormattedAiMinutes(input)).is.equal(expected);
+  });
+
+  it("should leave clean summaries untouched", () => {
+    const input = "简要讨论了学习计划";
+    expect(cleanFormattedAiMinutes(input)).is.equal(input);
   });
 });
