@@ -19,7 +19,7 @@ export const zMentorshipSchedule = z.object({
   // Minute of hour
   minute: z.number().min(0).max(59),
 });
-export type MentorshipSchedule = z.TypeOf<typeof zMentorshipSchedule>;
+export type MentorshipSchedule = z.infer<typeof zMentorshipSchedule>;
 
 export const zMentorship = z.object({
   id: z.string(),
@@ -44,7 +44,7 @@ export const zMentorship = z.object({
   group: zGroup,
   schedule: zMentorshipSchedule.nullable(),
 });
-export type Mentorship = z.TypeOf<typeof zMentorship>;
+export type Mentorship = z.infer<typeof zMentorship>;
 
 export function isValidMentorshipIds(
   menteeId: string | null,

@@ -7,4 +7,4 @@ export const zTranscript = z.object({
   id: z.string(),
 });
 
-export type Transcript = z.TypeOf<typeof zTranscript>;
+export type Transcript = z.infer<typeof zTranscript>;

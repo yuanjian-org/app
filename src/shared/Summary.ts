@@ -2,7 +2,6 @@ import { diffWords } from "diff";
 import { z } from "zod";
 
 export const DISPLAYED_SUMMARY_KEY = "displayed";
-export const DUMMY_SUMMARY_KEY = "dummySummaryKey";
 
 export const zSummary = z.object({
   transcriptId: z.string(),
@@ -12,7 +11,7 @@ export const zSummary = z.object({
   deletedLength: z.number(),
 });
 
-export type Summary = z.TypeOf<typeof zSummary>;
+export type Summary = z.infer<typeof zSummary>;
 
 export const maxDeletionRatio = 0.2;
 

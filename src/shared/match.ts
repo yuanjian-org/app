@@ -15,7 +15,7 @@ export const zInitialMatchSolution = z.array(
     excludedPreferredMentors: z.array(zMinUser),
   }),
 );
-export type InitialMatchSolution = z.TypeOf<typeof zInitialMatchSolution>;
+export type InitialMatchSolution = z.infer<typeof zInitialMatchSolution>;
 
 export const zFinalMatchSolution = z.array(
   z.object({
@@ -23,7 +23,7 @@ export const zFinalMatchSolution = z.array(
     mentees: z.array(zMinUser),
   }),
 );
-export type FinalMatchSolution = z.TypeOf<typeof zFinalMatchSolution>;
+export type FinalMatchSolution = z.infer<typeof zFinalMatchSolution>;
 
 export const zCsvFormats = z.object({
   // The keys of the CSV file are user ids.

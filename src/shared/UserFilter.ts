@@ -32,4 +32,4 @@ export const zUserFilter = z.object({
   cursor: z.number().nullish(),
   limit: z.number().nullish(),
 });
-export type UserFilter = z.TypeOf<typeof zUserFilter>;
+export type UserFilter = z.infer<typeof zUserFilter>;

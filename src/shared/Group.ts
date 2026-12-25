@@ -12,7 +12,7 @@ export const zGroup = z.object({
   partnershipId: z.string().uuid().nullable(),
   interviewId: z.string().uuid().nullable(),
 });
-export type Group = z.TypeOf<typeof zGroup>;
+export type Group = z.infer<typeof zGroup>;
 
 export function isOwned(g: Group) {
   return g.partnershipId || g.interviewId;

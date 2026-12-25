@@ -28,11 +28,7 @@ import useMe from "useMe";
 import { ResponsiveCard } from "./ResponsiveCard";
 import { MdEdit } from "react-icons/md";
 import { useEffect, useState } from "react";
-import {
-  DISPLAYED_SUMMARY_KEY,
-  DUMMY_SUMMARY_KEY,
-  Summary,
-} from "shared/Summary";
+import { DISPLAYED_SUMMARY_KEY, Summary } from "shared/Summary";
 import SummaryEditor from "./SummaryEditor";
 import T from "components/T";
 import {
@@ -202,7 +198,7 @@ function LoadedTranscripts({
       enabled: shouldFetchArchived,
     });
 
-  const { availableSummaries, summary } = selectDisplayedSummary(
+  const summary = selectDisplayedSummary(
     summaries,
     archivedSummaries,
     requestedKey,
@@ -270,9 +266,9 @@ function LoadedTranscripts({
             ))}
           </Select>
 
-          {showSummarySwitcher && availableSummaries && summary && (
+          {showSummarySwitcher && summaries && (
             <Select
-              value={summary.key}
+              value={summary?.key ?? DISPLAYED_SUMMARY_KEY}
               maxWidth="240px"
               onFocus={() => setSelectFocused(true)}
               onBlur={() => setSelectFocused(false)}
@@ -287,11 +283,14 @@ function LoadedTranscripts({
                 handleSummaryKeyChange(nextKey);
               }}
             >
-              {availableSummaries.map((s) => (
+              <option value={DISPLAYED_SUMMARY_KEY}>
+                {summaries.length
+                  ? DISPLAYED_SUMMARY_KEY
+                  : `${DISPLAYED_SUMMARY_KEY} (empty)`}
+              </option>
+              {archivedSummaries?.map((s) => (
                 <option key={s.key} value={s.key}>
-                  {s.key === DUMMY_SUMMARY_KEY
-                    ? `${DISPLAYED_SUMMARY_KEY} (empty)`
-                    : s.key}
+                  {s.key}
                 </option>
               ))}
               {isFetchingArchived && archivedSummaries === undefined && (
@@ -321,10 +320,14 @@ function LoadedTranscripts({
         </Button>
       </Flex>
 
-      {!summary || waitingForArchived ? (
+      {!summaries || waitingForArchived ? (
         <Loader />
-      ) : (
+      ) : summary ? (
         <MarkdownStyler content={summary.markdown} />
+      ) : (
+        <Text color="gray">
+          <T>无会议纪要</T>
+        </Text>
       )}
     </Flex>
   );

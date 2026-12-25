@@ -11,7 +11,7 @@ export const zMinUser = z.object({
    */
   url: z.string().nullable(),
 });
-export type MinUser = z.TypeOf<typeof zMinUser>;
+export type MinUser = z.infer<typeof zMinUser>;
 
 export const zUser = zMinUser.merge(
   z.object({
@@ -26,7 +26,7 @@ export const zUser = zMinUser.merge(
     pointOfContactNote: z.string().nullable(),
   }),
 );
-type User = z.TypeOf<typeof zUser>;
+type User = z.infer<typeof zUser>;
 
 export default User;
 
@@ -38,7 +38,7 @@ export const zUserWithMergeInfo = zUser.merge(
     mergedToUser: zMinUser.nullish(),
   }),
 );
-export type UserWithMergeInfo = z.TypeOf<typeof zUserWithMergeInfo>;
+export type UserWithMergeInfo = z.infer<typeof zUserWithMergeInfo>;
 
 export function isAcceptedMentee(
   roles: Role[],

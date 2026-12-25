@@ -6,10 +6,10 @@ export const zMeetingCreationEvent = z.object({
   meetingId: z.string(),
   meetingLink: z.string().url(),
 });
-export type MeetingCreationEvent = z.TypeOf<typeof zMeetingCreationEvent>;
+export type MeetingCreationEvent = z.infer<typeof zMeetingCreationEvent>;
 
 export const zEventLogData = z.discriminatedUnion("type", [
   zMeetingCreationEvent,
 ]);
 
-export type EventLogData = z.TypeOf<typeof zEventLogData>;
+export type EventLogData = z.infer<typeof zEventLogData>;

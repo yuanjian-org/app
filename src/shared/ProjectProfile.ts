@@ -11,4 +11,4 @@ export const zProjectProfile = z.object({
   参考材料: zStr,
 });
 
-export type ProjectProfile = z.TypeOf<typeof zProjectProfile>;
+export type ProjectProfile = z.infer<typeof zProjectProfile>;
