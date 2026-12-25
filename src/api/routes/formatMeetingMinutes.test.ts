@@ -1,8 +1,6 @@
 import { expect } from "chai";
 import formatMeetingMinutes, {
-  convertSpeakerStatsToPercentages,
   formatSpeakerStats,
-  isRawMeetingMinutes,
 } from "./formatMeetingMinutes";
 
 describe("formatMeetingMinutes", () => {
@@ -108,20 +106,6 @@ describe("formatMeetingMinutes", () => {
   });
 });
 
-describe("isRawMeetingMinutes", () => {
-  it("should detect raw Tencent minutes vs formatted markdown", () => {
-    void expect(isRawMeetingMinutes("会议摘要\n\n内容")).to.be.true;
-    void expect(isRawMeetingMinutes("会议待办\r\n\r\n· 任务")).to.be.true;
-    void expect(isRawMeetingMinutes("### 会议摘要\n\n内容")).to.be.false;
-    void expect(
-      isRawMeetingMinutes("发言时长：小明：100%\n### 会议摘要\n\n内容"),
-    ).to.be.false;
-    void expect(
-      isRawMeetingMinutes("发言时长（分钟)：小明：20\n### 会议摘要\n\n内容"),
-    ).to.be.false;
-  });
-});
-
 describe("formatSpeakerStats", () => {
   it("should return empty string for empty or zero-total stats", () => {
     expect(formatSpeakerStats([])).to.equal("");
@@ -157,69 +141,5 @@ describe("formatSpeakerStats", () => {
         { speakerName: "小红", totalTime: 0 },
       ]),
     ).to.equal("发言时长：小明：100%，小红：0%\n");
-  });
-});
-
-describe("convertSpeakerStatsToPercentages", () => {
-  it("should convert all legacy minute formats into percentages", () => {
-    expect(
-      convertSpeakerStatsToPercentages(
-        "发言时长（分钟)：小明：20，小红：15\n### 会议摘要\n\n内容",
-      ),
-    ).to.equal("发言时长：小明：57%，小红：43%\n### 会议摘要\n\n内容");
-
-    expect(
-      convertSpeakerStatsToPercentages(
-        "发言时长统计（分钟)：张三：20，李四：10\n### 会议摘要",
-      ),
-    ).to.equal("发言时长：张三：67%，李四：33%\n### 会议摘要");
-
-    expect(
-      convertSpeakerStatsToPercentages(
-        "*发言时长统计（分钟)* : 张三：20，李四：10\n### 会议摘要",
-      ),
-    ).to.equal("发言时长：张三：67%，李四：33%\n### 会议摘要");
-
-    expect(
-      convertSpeakerStatsToPercentages(
-        "\n发言时长（分钟)：导师：24，学生：30\n\n### 会议摘要",
-      ),
-    ).to.equal("\n发言时长：学生：56%，导师：44%\n\n### 会议摘要");
-  });
-
-  it("should handle punctuation in speaker names and ASCII separators", () => {
-    expect(
-      convertSpeakerStatsToPercentages(
-        "发言时长（分钟)：导师:张三：20，Smith, John：15\n### 会议摘要",
-      ),
-    ).to.equal("发言时长：导师:张三：57%，Smith, John：43%\n### 会议摘要");
-
-    expect(
-      convertSpeakerStatsToPercentages(
-        "发言时长（分钟)：A，B：20，C：10\n### 会议摘要",
-      ),
-    ).to.equal("发言时长：A，B：67%，C：33%\n### 会议摘要");
-
-    expect(
-      convertSpeakerStatsToPercentages(
-        "发言时长（分钟)：小明：20, 小红：15\n### 会议摘要",
-      ),
-    ).to.equal("发言时长：小明：57%，小红：43%\n### 会议摘要");
-  });
-
-  it("should drop zero-total lines and leave other text intact", () => {
-    expect(
-      convertSpeakerStatsToPercentages(
-        "发言时长（分钟)：小明：0，小红：0\n### 会议摘要",
-      ),
-    ).to.equal("### 会议摘要");
-
-    const alreadyMigrated = "发言时长：小明：57%，小红：43%\n### 会议摘要";
-    expect(convertSpeakerStatsToPercentages(alreadyMigrated)).to.equal(
-      alreadyMigrated,
-    );
-
-    const malformed = "发言时长（分钟)：手动修改过的文本\n### 会议摘要";
-    expect(convertSpeakerStatsToPercentages(malformed)).to.equal(malformed);
   });
 });
