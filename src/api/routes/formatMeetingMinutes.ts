@@ -1,3 +1,5 @@
+import type { SpeakerStats } from "../TencentMeeting";
+
 const AI_DISCLAIMER_PATTERNS = [
   /（注：文档部分内容可能由\s*AI\s*生成）/g,
   /(?:（)?(?:注：)?(?:以上)?内容由\s*AI\s*生成[，,]?\s*仅供参考。?(?:）)?/g,
@@ -5,11 +7,141 @@ const AI_DISCLAIMER_PATTERNS = [
 
 const EMPTY_SECTION_PLACEHOLDERS = ["暂无会议待办", "暂无会议摘要"];
 
-export const SPEAKER_STATS_PREFIX = /^发言时长（分钟[)）][：:][^\n]*(?:\n|$)/;
+export const SPEAKER_STATS_PREFIX =
+  /^\s*\*?发言时长(?:统计)?(?:[（(]分钟[)）])?\*?\s*[：:][^\r\n]*(?:\r?\n|$)/;
+
+const LEGACY_SPEAKER_STATS_LINE =
+  /^\*?发言时长(?:统计)?[（(]分钟[)）]\*?\s*[：:]\s*([^\r\n]*)(\r?\n|$)/m;
+
+const SPEAKER_ENTRY_PATTERN = /^(.+)[：:]\s*(\d+(?:\.\d+)?)\s*$/;
 
 const RAW_MINUTES_HEADER = /^(?:会议摘要|会议待办)(?:\r?\n|$)/;
 const TODO_BULLET_PREFIX = /^[·*-]\s/;
 const GENERIC_AI_DISCLAIMER = /(?:AI\s*生成|仅供参考)/;
+
+function computeSpeakerPercentages(durations: number[]): number[] {
+  const total = durations.reduce((sum, d) => sum + d, 0);
+  if (total <= 0) {
+    return [];
+  }
+
+  const exact = durations.map((d) => (d / total) * 100);
+  const percentages = exact.map((e) => Math.floor(e));
+  const remaining = 100 - percentages.reduce((sum, p) => sum + p, 0);
+
+  const indices = exact.map((_, i) => i);
+  indices.sort((a, b) => {
+    const remDiff = exact[b] - percentages[b] - (exact[a] - percentages[a]);
+    if (Math.abs(remDiff) > 1e-9) {
+      return remDiff;
+    }
+    return a - b;
+  });
+
+  for (let i = 0; i < remaining; i++) {
+    percentages[indices[i]] += 1;
+  }
+  return percentages;
+}
+
+function formatSpeakerStatsLine(stats: SpeakerStats): string {
+  const valid = stats.filter(
+    (s) => Number.isFinite(s.totalTime) && s.totalTime >= 0,
+  );
+  if (valid.length === 0) {
+    return "";
+  }
+
+  const sorted = [...valid].sort((a, b) => b.totalTime - a.totalTime);
+  const percentages = computeSpeakerPercentages(sorted.map((s) => s.totalTime));
+  if (percentages.length === 0) {
+    return "";
+  }
+
+  return (
+    "发言时长：" +
+    sorted.map((s, i) => `${s.speakerName}：${percentages[i]}%`).join("，")
+  );
+}
+
+/**
+ * Formats speaker durations as integer percentages sorted descending.
+ * Returns an empty string when there are no speakers or total duration is 0.
+ */
+export function formatSpeakerStats(stats: SpeakerStats): string {
+  const line = formatSpeakerStatsLine(stats);
+  return line ? `${line}\n` : "";
+}
+
+function parseSpeakerEntries(
+  entriesText: string,
+  separator: string,
+): SpeakerStats | null {
+  const parts = entriesText.split(separator);
+  const stats: SpeakerStats = [];
+  let buffer = "";
+
+  for (const part of parts) {
+    buffer = buffer ? `${buffer}${separator}${part}` : part;
+    const match = buffer.trim().match(SPEAKER_ENTRY_PATTERN);
+    if (match) {
+      const speakerName = match[1].trim();
+      const totalTime = Number(match[2]);
+      if (!speakerName || !Number.isFinite(totalTime)) {
+        return null;
+      }
+      stats.push({ speakerName, totalTime });
+      buffer = "";
+    }
+  }
+
+  return buffer.trim().length === 0 ? stats : null;
+}
+
+function parseLegacySpeakerStats(entriesText: string): SpeakerStats | null {
+  const trimmed = entriesText.trim();
+  if (trimmed.length === 0) {
+    return [];
+  }
+
+  if (trimmed.includes("，")) {
+    return parseSpeakerEntries(trimmed, "，");
+  }
+
+  if (trimmed.includes(",")) {
+    const byAsciiComma = trimmed.split(",");
+    if (byAsciiComma.every((part) => SPEAKER_ENTRY_PATTERN.test(part.trim()))) {
+      return parseSpeakerEntries(trimmed, ",");
+    }
+  }
+
+  return parseSpeakerEntries(trimmed, "，");
+}
+
+/**
+ * Converts a legacy minute-based `发言时长（分钟)` line in `markdown` into
+ * percentage format derived from the proportions of existing durations.
+ */
+export function convertSpeakerStatsToPercentages(markdown: string): string {
+  const match = markdown.match(LEGACY_SPEAKER_STATS_LINE);
+  if (!match || match.index === undefined) {
+    return markdown;
+  }
+
+  const parsed = parseLegacySpeakerStats(match[1]);
+  if (parsed === null) {
+    return markdown;
+  }
+
+  const formattedLine = formatSpeakerStatsLine(parsed);
+  const replacement = formattedLine ? `${formattedLine}${match[2]}` : "";
+
+  return (
+    markdown.slice(0, match.index) +
+    replacement +
+    markdown.slice(match.index + match[0].length)
+  );
+}
 
 function isStandaloneTodoDisclaimer(section: string): boolean {
   return (

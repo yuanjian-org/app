@@ -350,6 +350,7 @@ export async function getKey2FileAddresses(
 
 export type SpeakerStats = {
   speakerName: string;
+  // Raw speaking duration from Tencent Meeting (in milliseconds).
   totalTime: number;
 }[];
 
@@ -385,7 +386,7 @@ export async function getSpeakerStats(
   for (const speaker of res.speaker_list || []) {
     stats.push({
       speakerName: decodeBase64(speaker.speaker_name),
-      totalTime: millisecondsToMinutes(speaker.total_time),
+      totalTime: speaker.total_time,
     });
   }
 
@@ -394,10 +395,6 @@ export async function getSpeakerStats(
 
 function decodeBase64(base64: string): string {
   return Buffer.from(base64, "base64").toString("utf-8");
-}
-
-function millisecondsToMinutes(milliseconds: number): number {
-  return Math.round(milliseconds / 60000);
 }
 
 /**

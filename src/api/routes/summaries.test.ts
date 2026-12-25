@@ -402,11 +402,12 @@ describe("downloadSummaries functions", () => {
   it("formatAiMinutesSummary should format correctly", () => {
     const summary = "会议摘要\n\nSome important points.";
     const res = summariesModule.formatAiMinutesSummary(summary, [
-      { speakerName: "Speaker 1", totalTime: 10 } as any,
+      { speakerName: "Speaker 1", totalTime: 600000 },
+      { speakerName: "Speaker 2", totalTime: 400000 },
     ]);
     void expect(res).to.not.be.null;
+    expect(res).to.include("发言时长：Speaker 1：60%，Speaker 2：40%\n");
     expect(res).to.include("Some important points.");
-    expect(res).to.include("Speaker 1");
   });
 
   it("backfillMissingDisplayedSummaries recovers old calls", async () => {
@@ -525,7 +526,7 @@ describe("downloadSummaries functions", () => {
 
     // Saves formatted DISPLAYED_SUMMARY_KEY and raw "ai_ds_minutes".
     const displayed = saved.get(`${tidMissing}:${DISPLAYED_SUMMARY_KEY}`);
-    expect(displayed).to.include("Cindy：34");
+    expect(displayed).to.include("发言时长：Cindy：100%\n");
     expect(displayed).to.include("**托福成绩**");
     expect(displayed).to.include("- 听力进步明显。");
     expect(saved.get(`${tidMissing}:ai_ds_minutes`)).to.equal(rawDs);

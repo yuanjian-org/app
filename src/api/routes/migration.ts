@@ -10,6 +10,7 @@ import {
   Key2FileAddresses,
 } from "../TencentMeeting";
 import formatMeetingMinutes, {
+  convertSpeakerStatsToPercentages,
   isRawMeetingMinutes,
   SPEAKER_STATS_PREFIX,
 } from "./formatMeetingMinutes";
@@ -48,6 +49,7 @@ async function migrateData() {
   await migrateShudongUpvotes();
   await renameLegacySummaryKeys();
   await migrateDisplayedSummaries();
+  await migrateSpeakerStatsToPercentages();
   await restoreOriginalAiMinutes();
 }
 
@@ -66,6 +68,7 @@ const LEGACY_SUMMARY_KEY_RENAMES: ReadonlyArray<
 const RESTORE_TIME_BUDGET_MS = 40_000;
 const RESTORE_BATCH_SIZE = 10;
 const MAX_CONSECUTIVE_FAILURES = 20;
+const SPEAKER_STATS_UPDATE_BATCH_SIZE = 500;
 
 async function hasTables(names: string[]): Promise<boolean> {
   const [results] = await sequelize.query(
@@ -192,7 +195,10 @@ async function migrateDisplayedSummaries() {
   for (const s of aiSiblings) {
     const match = s.markdown.match(SPEAKER_STATS_PREFIX);
     if (match) {
-      speakerPrefixByTranscript.set(s.transcriptId, match[0]);
+      const converted = convertSpeakerStatsToPercentages(match[0]);
+      if (converted) {
+        speakerPrefixByTranscript.set(s.transcriptId, converted);
+      }
     }
   }
 
@@ -223,6 +229,91 @@ async function migrateDisplayedSummaries() {
   if (toCreate.length > 0) {
     await db.Summary.bulkCreate(toCreate, { ignoreDuplicates: true });
   }
+}
+
+/**
+ * Backfills all `"Summaries"` rows that still have a legacy minute-based
+ * `发言时长（分钟)` line, deriving integer percentages from the proportions of
+ * existing speaker durations.
+ */
+export async function migrateSpeakerStatsToPercentages() {
+  if (!(await hasTables(["Summaries"]))) {
+    return;
+  }
+
+  const rows = await db.Summary.findAll({
+    where: {
+      markdown: { [Op.like]: "%发言时长%分钟%" },
+    },
+    attributes: [
+      "transcriptId",
+      "key",
+      "markdown",
+      "initialLength",
+      "deletedLength",
+    ],
+  });
+
+  const updates: Array<{
+    transcriptId: string;
+    key: string;
+    markdown: string;
+    initialLength: number;
+  }> = [];
+
+  for (const row of rows) {
+    const converted = convertSpeakerStatsToPercentages(row.markdown);
+    if (converted === row.markdown) {
+      continue;
+    }
+    const delta = converted.length - row.markdown.length;
+    const initialLength =
+      row.deletedLength === 0
+        ? converted.length
+        : Math.max(1, row.initialLength + delta);
+    updates.push({
+      transcriptId: row.transcriptId,
+      key: row.key,
+      markdown: converted,
+      initialLength,
+    });
+  }
+
+  if (updates.length === 0) {
+    return;
+  }
+
+  console.log(
+    `Migrating speaker stats to percentages for ${updates.length} ` +
+      "summary row(s)...",
+  );
+
+  await sequelize.transaction(async (transaction) => {
+    for (let i = 0; i < updates.length; i += SPEAKER_STATS_UPDATE_BATCH_SIZE) {
+      const batch = updates.slice(i, i + SPEAKER_STATS_UPDATE_BATCH_SIZE);
+      await sequelize.query(
+        `
+          UPDATE "Summaries" AS s
+          SET
+            "markdown" = u."markdown",
+            "initialLength" = u."initialLength",
+            "updatedAt" = NOW()
+          FROM jsonb_to_recordset(CAST(:updates AS jsonb)) AS u(
+            "transcriptId" TEXT,
+            "key" TEXT,
+            "markdown" TEXT,
+            "initialLength" INTEGER
+          )
+          WHERE s."transcriptId" = u."transcriptId"
+            AND s."key" = u."key";
+        `,
+        {
+          replacements: { updates: JSON.stringify(batch) },
+          transaction,
+        },
+      );
+    }
+  });
 }
 
 /**
@@ -353,8 +444,9 @@ async function restoreSingleAiMinutes(
             });
             const formattedDs = formatMeetingMinutes(rawDs);
             if (formattedDs.length > 0) {
-              const speakerPrefix =
-                previousFormattedAi.match(SPEAKER_STATS_PREFIX)?.[0] ?? "";
+              const speakerPrefix = convertSpeakerStatsToPercentages(
+                previousFormattedAi.match(SPEAKER_STATS_PREFIX)?.[0] ?? "",
+              );
               const displayed = speakerPrefix + formattedDs;
               await db.Summary.update(
                 { markdown: displayed, initialLength: displayed.length },
