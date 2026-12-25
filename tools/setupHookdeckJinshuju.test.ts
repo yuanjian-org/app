@@ -24,16 +24,17 @@ describe("setupHookdeckJinshuju", () => {
       );
 
       const errText =
-        'Failed for "https://demo.yuantuapp.com/api/v1/webhooks.abc.jinshuju"';
+        'Failed for "https://another.yuantu.deployment.com' +
+        '/api/v1/webhooks.abc.jinshuju"';
       expect(redactWebhookUrl(errText)).to.equal(
-        'Failed for "https://demo.yuantuapp.com/api/v1/webhooks.' +
-          '<REDACTED>.jinshuju"',
+        'Failed for "https://another.yuantu.deployment.com' +
+          '/api/v1/webhooks.<REDACTED>.jinshuju"',
       );
     });
   });
 
   describe("jinshujuWebhookRoutes.template.json", () => {
-    it("covers every WHITE_LABELS tenant using placeholder tokens only", () => {
+    it("covers every WHITE_LABELS tenant using placeholders only", () => {
       const templatePath = path.join(
         __dirname,
         "jinshujuWebhookRoutes.template.json",
@@ -44,23 +45,29 @@ describe("setupHookdeckJinshuju", () => {
       expect(Object.keys(parsed).sort()).to.deep.equal(
         [...WHITE_LABELS].sort(),
       );
+      expect(parsed.yuantu).to.equal(
+        "https://yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju",
+      );
       for (const [tenant, url] of Object.entries(parsed)) {
-        expect(url, `template URL for ${tenant}`).to.include(
-          "/api/v1/webhooks.<TOKEN>.jinshuju",
+        if (tenant === "yuantu") {
+          continue;
+        }
+        expect(url, `template URL for ${tenant}`).to.equal(
+          "https://<DOMAIN>/api/v1/webhooks.<TOKEN>.jinshuju",
         );
       }
-      expect(parsed.xhef).to.match(/^https:\/\/yuantu\.xhef\.org\//);
     });
   });
 
   describe("parseRoutesConfig", () => {
-    it("parses all 7 tenants cleanly with zero warnings", () => {
+    it("parses all tenants cleanly with zero warnings", () => {
       const templatePath = path.join(
         __dirname,
         "jinshujuWebhookRoutes.template.json",
       );
       const populated = fs
         .readFileSync(templatePath, "utf8")
+        .replace(/<DOMAIN>/g, "another.yuantu.deployment.com")
         .replace(/<TOKEN>/g, "realToken123");
 
       const result = parseRoutesConfig(populated);
@@ -84,19 +91,6 @@ describe("setupHookdeckJinshuju", () => {
       expect(result.warnings[0]).to.include("demo");
     });
 
-    it("warns when xhef uses redirecting xhef.yuantuapp.com domain", () => {
-      const json = JSON.stringify({
-        xhef: "https://xhef.yuantuapp.com/api/v1/webhooks.tok1.jinshuju",
-      });
-
-      const result = parseRoutesConfig(json);
-      expect(result.warnings[0]).to.equal(
-        'Tenant "xhef" points to xhef.yuantuapp.com, which returns HTTP ' +
-          "301 to yuantu.xhef.org (see nginx.host0.conf) and breaks POST " +
-          "webhooks. Use https://yuantu.xhef.org instead.",
-      );
-    });
-
     it("rejects invalid JSON, non-object JSON, and empty config", () => {
       expect(() => parseRoutesConfig("{bad")).to.throw(/Invalid JSON/);
       expect(() => parseRoutesConfig("[]")).to.throw(/JSON object/);
@@ -105,7 +99,9 @@ describe("setupHookdeckJinshuju", () => {
 
     it("rejects unknown tenants", () => {
       const json = JSON.stringify({
-        unknown: "https://example.com/api/v1/webhooks.tok1.jinshuju",
+        unknown:
+          "https://another.yuantu.deployment.com" +
+          "/api/v1/webhooks.tok1.jinshuju",
       });
       expect(() => parseRoutesConfig(json)).to.throw(/Unknown tenant/);
     });
@@ -139,10 +135,18 @@ describe("setupHookdeckJinshuju", () => {
       expect(() =>
         parseRoutesConfig(
           JSON.stringify({
+            demo: "https://<DOMAIN>/api/v1/webhooks.tok1.jinshuju",
+          }),
+        ),
+      ).to.throw(/placeholder/);
+
+      expect(() =>
+        parseRoutesConfig(
+          JSON.stringify({
             yuantu: "https://yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju",
           }),
         ),
-      ).to.throw(/placeholder token/);
+      ).to.throw(/placeholder/);
 
       expect(() =>
         parseRoutesConfig(
@@ -167,7 +171,8 @@ describe("setupHookdeckJinshuju", () => {
     });
 
     it("builds destination payload with path forwarding disabled", () => {
-      const url = "https://x.yuantuapp.com/api/v1/webhooks.abc.jinshuju";
+      const url =
+        "https://another.yuantu.deployment.com/api/v1/webhooks.abc.jinshuju";
       expect(buildDestinationPayload("x", url)).to.deep.equal({
         name: "jinshuju-x",
         type: "HTTP",
@@ -254,7 +259,9 @@ describe("setupHookdeckJinshuju", () => {
         routes: [
           {
             tenant: "demo",
-            url: "https://demo.yuantuapp.com/api/v1/webhooks.sec1.jinshuju",
+            url:
+              "https://another.yuantu.deployment.com" +
+              "/api/v1/webhooks.sec1.jinshuju",
           },
         ],
       });
@@ -268,7 +275,8 @@ describe("setupHookdeckJinshuju", () => {
           destinationName: "jinshuju-demo",
           filterPrefix: "demo,",
           redactedUrl:
-            "https://demo.yuantuapp.com/api/v1/webhooks.<REDACTED>.jinshuju",
+            "https://another.yuantu.deployment.com" +
+            "/api/v1/webhooks.<REDACTED>.jinshuju",
         },
       ]);
     });
@@ -326,8 +334,10 @@ describe("setupHookdeckJinshuju", () => {
             url: "https://yuantuapp.com/api/v1/webhooks.tokA.jinshuju",
           },
           {
-            tenant: "xhef",
-            url: "https://yuantu.xhef.org/api/v1/webhooks.tokB.jinshuju",
+            tenant: "demo",
+            url:
+              "https://another.yuantu.deployment.com" +
+              "/api/v1/webhooks.tokB.jinshuju",
           },
         ],
       });
@@ -336,7 +346,8 @@ describe("setupHookdeckJinshuju", () => {
       expect(result.sourceUrl).to.equal("https://hkdk.events/abc123");
       expect(result.connections.map((c) => c.redactedUrl)).to.deep.equal([
         "https://yuantuapp.com/api/v1/webhooks.<REDACTED>.jinshuju",
-        "https://yuantu.xhef.org/api/v1/webhooks.<REDACTED>.jinshuju",
+        "https://another.yuantu.deployment.com" +
+          "/api/v1/webhooks.<REDACTED>.jinshuju",
       ]);
 
       expect(calls).to.have.lengthOf(5);
@@ -355,7 +366,7 @@ describe("setupHookdeckJinshuju", () => {
         buildConnectionPayload("yuantu", "src_123", "des_jinshuju-yuantu"),
       );
       expect(calls[4].body).to.deep.equal(
-        buildConnectionPayload("xhef", "src_123", "des_jinshuju-xhef"),
+        buildConnectionPayload("demo", "src_123", "des_jinshuju-demo"),
       );
     });
 

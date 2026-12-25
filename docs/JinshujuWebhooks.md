@@ -4,11 +4,11 @@ See Also: [Deployment.md](Deployment.md)
 
 ## Overview
 
-Multiple white-label Yuantu deployments (`yuantu`, `ustc`, `xhef`, `demo`,
-`x`, `yqd`, `sylp`) share a single set of Jinshuju (金数据) forms for uploads,
-exams, and project applications. Because each Jinshuju form only pushes to a
-single webhook URL, Yuantu embeds the tenant name (`WhiteLabel`) as the first
-comma-separated segment of `entry.x_field_1` (see `encodeXField()` in
+Multiple white-label Yuantu deployments (defined in `WHITE_LABELS` in
+`src/shared/WhiteLabel.ts`) share a single set of Jinshuju (金数据) forms for
+uploads, exams, and project applications. Because each Jinshuju form only pushes
+to a single webhook URL, Yuantu embeds the tenant name (`WhiteLabel`) as the
+first comma-separated segment of `entry.x_field_1` (see `encodeXField()` in
 `src/api/jinshuju.ts`):
 
 ```text
@@ -23,18 +23,14 @@ https://<tenant-domain>/api/v1/webhooks.<WEBHOOK_TOKEN>.jinshuju
 ```
 
 With Pipedream Workflows being turned down, Yuantu replaces it with
-**[Hookdeck Event Gateway](https://hookdeck.com)** (free **Developer** plan).
+**[Hookdeck Event Gateway](https://hookdeck.com)** (free **Developer** plan),
+creating one filtered Connection per tenant in `WHITE_LABELS`:
 
 ```mermaid
 flowchart LR
     J["Jinshuju shared forms"] -->|"POST JSON (200 OK)"| S["Hookdeck Source: jinshuju"]
     S -->|"x_field_1 startsWith yuantu,"| T1["yuantuapp.com"]
-    S -->|"x_field_1 startsWith ustc,"| T2["ustc.yuantuapp.com"]
-    S -->|"x_field_1 startsWith xhef,"| T3["yuantu.xhef.org"]
-    S -->|"x_field_1 startsWith demo,"| T4["demo.yuantuapp.com"]
-    S -->|"x_field_1 startsWith x,"| T5["x.yuantuapp.com"]
-    S -->|"x_field_1 startsWith yqd,"| T6["yqd.songdingchina.org"]
-    S -->|"x_field_1 startsWith sylp,"| T7["sylp.songdingchina.org"]
+    S -->|"x_field_1 startsWith demo,"| T2["another.yuantu.deployment.com"]
 ```
 
 ## Why Hookdeck Event Gateway
@@ -62,8 +58,9 @@ flowchart LR
 
 > **Free-tier limits to keep in mind:** The Developer plan supports 1 dashboard
 > user (use a shared ops account if needed), 10,000 delivered events/month, and
-> 3-day log retention. A request that matches 1 of 7 tenant connections counts
-> as 1 delivered event and 0 discarded requests.
+> 3-day log retention. A request that matches 1 tenant connection (and is
+> filtered out by the other connections) counts as 1 delivered event and 0
+> discarded requests.
 
 ## Prerequisites
 
@@ -71,10 +68,9 @@ flowchart LR
    plan; no credit card is required).
 1. Each tenant's `WEBHOOK_TOKEN` from `~/app/.env.<white_label>` on the
    production hosts (see `.env.template`).
-1. **Important note for `xhef`:** Use `https://yuantu.xhef.org` rather than
-   `https://xhef.yuantuapp.com`. In `nginx.host0.conf`, `xhef.yuantuapp.com`
-   returns HTTP `301` to `yuantu.xhef.org`, which breaks `POST` webhook
-   delivery.
+1. **Use each tenant's canonical HTTPS domain:** Verify in your nginx config
+   that each deployment URL does not return an HTTP `301`/`302` redirect to
+   another hostname, as redirects break `POST` webhook delivery.
 
 ## Step 1: Create the Hookdeck Project and Enable Alerts
 
@@ -101,22 +97,20 @@ or manually in the Hookdeck Dashboard.
    chmod 600 tools/jinshujuWebhookRoutes.json
    ```
 
-1. Edit `tools/jinshujuWebhookRoutes.json` and replace each `<TOKEN>`
-   placeholder with that tenant's `WEBHOOK_TOKEN`:
+1. Edit `tools/jinshujuWebhookRoutes.json` and replace each `<DOMAIN>` and
+   `<TOKEN>` placeholder with that tenant's canonical HTTPS domain and
+   `WEBHOOK_TOKEN` (for example):
 
    ```json
    {
      "yuantu": "https://yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju",
-     "ustc": "https://ustc.yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju",
-     "xhef": "https://yuantu.xhef.org/api/v1/webhooks.<TOKEN>.jinshuju",
-     "demo": "https://demo.yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju",
-     "x": "https://x.yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju",
-     "yqd": "https://yqd.songdingchina.org/api/v1/webhooks.<TOKEN>.jinshuju",
-     "sylp": "https://sylp.songdingchina.org/api/v1/webhooks.<TOKEN>.jinshuju"
+     "demo": "https://another.yuantu.deployment.com/api/v1/webhooks.<TOKEN>.jinshuju"
    }
    ```
 
-   Never commit `tools/jinshujuWebhookRoutes.json` (it is ignored via
+   Include an entry for every active white-label tenant defined in
+   `WHITE_LABELS` (`src/shared/WhiteLabel.ts`). Never commit
+   `tools/jinshujuWebhookRoutes.json` (it is ignored via
    `tools/.gitignore`).
 
 1. Validate the file locally without calling Hookdeck:
@@ -143,20 +137,16 @@ or manually in the Hookdeck Dashboard.
    - **Type**: `Webhook`
    - **Allowed HTTP Methods**: `POST`
 1. Create one HTTP Destination and one Connection from `jinshuju` for each
-   white-label tenant in the table below:
+   white-label tenant in `WHITE_LABELS` (`src/shared/WhiteLabel.ts`), following
+   these examples:
 
    | Tenant | Connection / Destination | Destination URL | Body Filter `$startsWith` |
    | --- | --- | --- | --- |
    | `yuantu` | `jinshuju-yuantu` | `https://yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju` | `yuantu,` |
-   | `ustc` | `jinshuju-ustc` | `https://ustc.yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju` | `ustc,` |
-   | `xhef` | `jinshuju-xhef` | `https://yuantu.xhef.org/api/v1/webhooks.<TOKEN>.jinshuju` | `xhef,` |
-   | `demo` | `jinshuju-demo` | `https://demo.yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju` | `demo,` |
-   | `x` | `jinshuju-x` | `https://x.yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju` | `x,` |
-   | `yqd` | `jinshuju-yqd` | `https://yqd.songdingchina.org/api/v1/webhooks.<TOKEN>.jinshuju` | `yqd,` |
-   | `sylp` | `jinshuju-sylp` | `https://sylp.songdingchina.org/api/v1/webhooks.<TOKEN>.jinshuju` | `sylp,` |
+   | `demo` | `jinshuju-demo` | `https://another.yuantu.deployment.com/api/v1/webhooks.<TOKEN>.jinshuju` | `demo,` |
 
-   Note the trailing comma in every `$startsWith` value (e.g., `"x,"` vs
-   `"xhef,"`) so prefixes never collide.
+   Repeat for every active white-label tenant. Note the trailing comma in every
+   `$startsWith` value (e.g., `"x,"` vs `"xhef,"`) so prefixes never collide.
 
 1. For each Destination, configure:
    - **Destination Type**: `HTTP`
@@ -228,15 +218,16 @@ For each form in Jinshuju:
 
    - Hookdeck should immediately respond `HTTP/2 200`.
    - In the Hookdeck Dashboard under **Requests**, verify that only
-     `jinshuju-demo` created an event and the other 6 connections recorded
+     `jinshuju-demo` created an event and all other tenant connections recorded
      `FILTERED` (ignored).
-   - Under **Events**, verify that `demo.yuantuapp.com` received the `POST`
-     request and returned HTTP `400` (`Invalid HMAC in x_field_1`). An HTTP
-     `400` (not `404`) confirms both Hookdeck routing and `WEBHOOK_TOKEN`
-     matching succeeded without mutating database state.
-1. Perform one real form submission on `demo.yuantuapp.com` (for example,
-   uploading a profile photo) and confirm Hookdeck shows HTTP `200` and the
-   profile updates in Yuantu.
+   - Under **Events**, verify that the `demo` deployment (e.g.,
+     `another.yuantu.deployment.com`) received the `POST` request and returned
+     HTTP `400` (`Invalid HMAC in x_field_1`). An HTTP `400` (not `404`)
+     confirms both Hookdeck routing and `WEBHOOK_TOKEN` matching succeeded
+     without mutating database state.
+1. Perform one real form submission on the `demo` deployment (e.g.,
+   `another.yuantu.deployment.com`, such as uploading a profile photo) and
+   confirm Hookdeck shows HTTP `200` and the profile updates in Yuantu.
 1. Repeat a quick check on production tenants as needed, then delete the old
    Pipedream workflow once all shared Jinshuju forms point to Hookdeck.
 

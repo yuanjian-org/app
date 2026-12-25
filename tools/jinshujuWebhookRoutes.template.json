@@ -1,9 +1,9 @@
 {
   "yuantu": "https://yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju",
-  "ustc": "https://ustc.yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju",
-  "xhef": "https://yuantu.xhef.org/api/v1/webhooks.<TOKEN>.jinshuju",
-  "demo": "https://demo.yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju",
-  "x": "https://x.yuantuapp.com/api/v1/webhooks.<TOKEN>.jinshuju",
-  "yqd": "https://yqd.songdingchina.org/api/v1/webhooks.<TOKEN>.jinshuju",
-  "sylp": "https://sylp.songdingchina.org/api/v1/webhooks.<TOKEN>.jinshuju"
+  "demo": "https://<DOMAIN>/api/v1/webhooks.<TOKEN>.jinshuju",
+  "ustc": "https://<DOMAIN>/api/v1/webhooks.<TOKEN>.jinshuju",
+  "xhef": "https://<DOMAIN>/api/v1/webhooks.<TOKEN>.jinshuju",
+  "x": "https://<DOMAIN>/api/v1/webhooks.<TOKEN>.jinshuju",
+  "yqd": "https://<DOMAIN>/api/v1/webhooks.<TOKEN>.jinshuju",
+  "sylp": "https://<DOMAIN>/api/v1/webhooks.<TOKEN>.jinshuju"
 }

@@ -165,6 +165,13 @@ export function parseRoutesConfig(rawJson: string): ParsedRoutesConfig {
       throw new Error(`Route URL for tenant "${tenant}" must be a string.`);
     }
 
+    if (rawValue.includes("<") || rawValue.includes(">")) {
+      throw new Error(
+        `Webhook URL for tenant "${tenant}" still contains a placeholder. ` +
+          "Replace <DOMAIN> and <TOKEN> with the tenant's real values.",
+      );
+    }
+
     let parsedUrl: URL;
     try {
       parsedUrl = new URL(rawValue);
@@ -203,8 +210,6 @@ export function parseRoutesConfig(rawJson: string): ParsedRoutesConfig {
       // Keep raw token if percent-decoding fails.
     }
     if (
-      rawValue.includes("<") ||
-      rawValue.includes(">") ||
       decodedToken.includes("<") ||
       decodedToken.includes(">") ||
       PLACEHOLDER_TOKENS.has(decodedToken.toUpperCase())
@@ -212,14 +217,6 @@ export function parseRoutesConfig(rawJson: string): ParsedRoutesConfig {
       throw new Error(
         `Webhook URL for tenant "${tenant}" still contains a placeholder ` +
           "token. Replace it with the tenant's real WEBHOOK_TOKEN.",
-      );
-    }
-
-    if (tenant === "xhef" && parsedUrl.hostname === "xhef.yuantuapp.com") {
-      warnings.push(
-        "Tenant \"xhef\" points to xhef.yuantuapp.com, which returns HTTP " +
-          "301 to yuantu.xhef.org (see nginx.host0.conf) and breaks POST " +
-          "webhooks. Use https://yuantu.xhef.org instead.",
       );
     }
 
@@ -461,8 +458,8 @@ async function main(): Promise<void> {
     throw new Error(
       `Routes config not found at ${args.configPath}. Copy ` +
         "tools/jinshujuWebhookRoutes.template.json to " +
-        "tools/jinshujuWebhookRoutes.json and replace each <TOKEN> with " +
-        "the tenant's WEBHOOK_TOKEN.",
+        "tools/jinshujuWebhookRoutes.json and replace <DOMAIN> and " +
+        "<TOKEN> with each tenant's real domain and WEBHOOK_TOKEN.",
     );
   }
 
