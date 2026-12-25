@@ -10,6 +10,7 @@ import {
   listRecords,
   getKey2FileAddresses,
   getSpeakerStats,
+  getTxtDownloadUrl,
 } from "./TencentMeeting";
 import MeetingSlot from "./database/models/MeetingSlot";
 
@@ -286,6 +287,34 @@ describe("TencentMeeting", () => {
       );
       expect(result.meeting_summary).to.have.lengthOf(1);
       expect(requestStub.calledOnce).to.equal(true);
+    });
+  });
+
+  describe("getTxtDownloadUrl", () => {
+    it("should return the first txt download address or null", () => {
+      expect(
+        getTxtDownloadUrl([
+          {
+            download_address: "https://example.com/file1.pdf",
+            file_type: "pdf",
+          },
+          {
+            download_address: "https://example.com/file2.txt",
+            file_type: "txt",
+          },
+        ]),
+      ).to.equal("https://example.com/file2.txt");
+
+      void expect(
+        getTxtDownloadUrl([
+          {
+            download_address: "https://example.com/file1.pdf",
+            file_type: "pdf",
+          },
+        ]),
+      ).to.be.null;
+
+      void expect(getTxtDownloadUrl(undefined)).to.be.null;
     });
   });
 
