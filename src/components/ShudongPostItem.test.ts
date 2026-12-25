@@ -657,4 +657,49 @@ describe("ShudongPostItem", () => {
       isAnonymous: true,
     });
   });
+
+  it("supports inline reply with draft and anonymity", async () => {
+    getDraftQueryStub.resolves("Saved reply draft");
+
+    const post = makePost({
+      id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      parentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      author: { id: viewerUser.id, name: viewerUser.name, url: null },
+      userIsAuthor: false,
+      anonymousName: null,
+    });
+
+    const { getByLabelText, getByRole } = renderPostItem(post, baseUser);
+
+    await rtl.act(async () => {
+      rtl.fireEvent.click(getByRole("button", { name: "回复" }));
+      await Promise.resolve();
+    });
+
+    expect(getDraftQueryStub.calledOnce).to.equal(true);
+    expect(getDraftQueryStub.firstCall.args[0]).to.deep.equal({
+      shudongParentId: post.id,
+      shudongPostId: null,
+    });
+
+    const textarea = getByRole("textbox") as HTMLTextAreaElement;
+    expect(textarea.value).to.equal("Saved reply draft");
+
+    const anonSwitch = getByLabelText("匿名回复") as HTMLInputElement;
+    expect(anonSwitch.checked).to.equal(false);
+    rtl.fireEvent.click(anonSwitch);
+    expect(anonSwitch.checked).to.equal(true);
+
+    await rtl.act(async () => {
+      rtl.fireEvent.click(getByRole("button", { name: "发表" }));
+      await Promise.resolve();
+    });
+
+    expect(createPostMutateStub.calledOnce).to.equal(true);
+    expect(createPostMutateStub.firstCall.args[0]).to.deep.equal({
+      parentId: post.id,
+      markdown: "Saved reply draft",
+      isAnonymous: true,
+    });
+  });
 });

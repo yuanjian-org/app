@@ -25,6 +25,7 @@ import {
   Icon,
   Tooltip,
   Link,
+  StackProps,
 } from "@chakra-ui/react";
 import { PiStarFourFill } from "react-icons/pi";
 import { FaBell, FaRegBell } from "react-icons/fa";
@@ -195,6 +196,168 @@ export function ShudongPostMetadata({ post }: { post: ShudongPost }) {
   );
 }
 
+interface ShudongPostComposerProps {
+  shudongParentId: string | null;
+  shudongPostId: string | null;
+  markdown: string;
+  onMarkdownChange: (value: string) => void;
+  isAnonymous: boolean;
+  onAnonymousChange: (value: boolean) => void;
+  showAnonymousSwitch: boolean;
+  anonymousLabel: string;
+  anonymousSwitchId: string;
+  submitLabel: string;
+  emptyError: string;
+  rows: number;
+  placeholder?: string;
+  textareaBg?: string;
+  autoFocus?: boolean;
+  containerProps?: StackProps;
+  onSubmit: () => Promise<void>;
+  onCancel: () => void;
+}
+
+/**
+ * Shared inline markdown composer for editing a Shudong post or writing a
+ * reply, including draft loading/autosaving, emoji insertion, Cmd/Ctrl+Enter
+ * submission, and an optional anonymity switch.
+ */
+function ShudongPostComposer({
+  shudongParentId,
+  shudongPostId,
+  markdown,
+  onMarkdownChange,
+  isAnonymous,
+  onAnonymousChange,
+  showAnonymousSwitch,
+  anonymousLabel,
+  anonymousSwitchId,
+  submitLabel,
+  emptyError,
+  rows,
+  placeholder,
+  textareaBg,
+  autoFocus,
+  containerProps,
+  onSubmit,
+  onCancel,
+}: ShudongPostComposerProps) {
+  const isMobile = useMobile();
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const onMarkdownChangeRef = useRef(onMarkdownChange);
+  onMarkdownChangeRef.current = onMarkdownChange;
+
+  useEffect(() => {
+    let cancelled = false;
+    void trpc.shudong.getDraft
+      .query({ shudongParentId, shudongPostId })
+      .then((draft) => {
+        if (!cancelled && draft) {
+          onMarkdownChangeRef.current(draft);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [shudongParentId, shudongPostId]);
+
+  useEffect(() => {
+    if (!autoFocus) return;
+    // Focus textarea immediately after expanding.
+    const timer = setTimeout(() => textareaRef.current?.focus(), 100);
+    return () => clearTimeout(timer);
+  }, [autoFocus]);
+
+  const handleSubmit = async () => {
+    if (!markdown.trim()) {
+      toast.error(emptyError);
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      await onSubmit();
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const fullPlaceholder = placeholder
+    ? `${placeholder}${!isMobile ? ` (${cmdOrCtrlChar()} + Enter 发送)` : ""}`
+    : undefined;
+
+  return (
+    <VStack align="stretch" spacing={2.5} {...containerProps}>
+      <Autosaver
+        data={markdown}
+        onSave={async (draft) => {
+          await trpc.shudong.saveDraft.mutate({
+            shudongParentId,
+            shudongPostId,
+            markdown: draft,
+          });
+        }}
+      />
+      <VStack spacing={1.5} align="stretch">
+        <Textarea
+          ref={textareaRef}
+          bg={textareaBg}
+          placeholder={fullPlaceholder}
+          value={markdown}
+          onChange={(e) => onMarkdownChange(e.target.value)}
+          onKeyDown={(e) => {
+            // Cmd/Ctrl + Enter shortcut for fast submission on desktop.
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+              e.preventDefault();
+              void handleSubmit();
+            }
+          }}
+          rows={rows}
+        />
+        <Flex justify="space-between" align="center" wrap="wrap" gap={2}>
+          <ShudongEmojiBar
+            value={markdown}
+            onChange={onMarkdownChange}
+            textareaRef={textareaRef}
+          />
+          <MarkdownSupport fontSize="sm" onClick={(e) => e.stopPropagation()} />
+        </Flex>
+      </VStack>
+      <Flex justify="space-between" align="center" wrap="wrap" gap={2}>
+        {showAnonymousSwitch && (
+          <FormControl display="flex" alignItems="center" w="auto">
+            <FormLabel htmlFor={anonymousSwitchId} mb="0" fontSize="sm">
+              <T>{anonymousLabel}</T>
+            </FormLabel>
+            <Switch
+              id={anonymousSwitchId}
+              size="sm"
+              isChecked={isAnonymous}
+              onChange={(e) => onAnonymousChange(e.target.checked)}
+            />
+          </FormControl>
+        )}
+        <HStack spacing={2} ml="auto">
+          <Button size="sm" onClick={onCancel}>
+            <T>取消</T>
+          </Button>
+          <Button
+            size="sm"
+            colorScheme="brand"
+            onClick={() => {
+              void handleSubmit();
+            }}
+            isLoading={isSubmitting}
+          >
+            <T>{submitLabel}</T>
+          </Button>
+        </HStack>
+      </Flex>
+    </VStack>
+  );
+}
+
 /**
  * Renders a single Shudong post (question, response, or sub-response) with
  * emoji reactions, subscription toggling, reply toggling,
@@ -219,7 +382,6 @@ export function ShudongPostItem({
   isHomePage?: boolean;
 }) {
   const me = useMe();
-  const isMobile = useMobile();
   const router = useRouter();
 
   // Optimistic reactions state provides instant UI feedback before mutation
@@ -244,16 +406,12 @@ export function ShudongPostItem({
   }, [post.userIsSubscribed]);
 
   const [isReplying, setIsReplying] = useState(false);
-  const replyInputRef = useRef<HTMLTextAreaElement>(null);
   const [replyMarkdown, setReplyMarkdown] = useState("");
   const [replyIsAnon, setReplyIsAnon] = useState(false);
-  const [isSubmittingReply, setIsSubmittingReply] = useState(false);
 
   const [isEditing, setIsEditing] = useState(false);
-  const editInputRef = useRef<HTMLTextAreaElement>(null);
   const [editMarkdown, setEditMarkdown] = useState(post.markdown);
   const [editIsAnon, setEditIsAnon] = useState(!post.author);
-  const [isSubmittingEdit, setIsSubmittingEdit] = useState(false);
 
   useEffect(() => {
     if (!isEditing) {
@@ -321,69 +479,29 @@ export function ShudongPostItem({
     [localIsSubscribed, post.id],
   );
 
-  // Load existing reply draft when opening reply area to restore unsaved work
-  useEffect(() => {
-    if (isReplying) {
-      void trpc.shudong.getDraft
-        .query({ shudongParentId: post.id, shudongPostId: null })
-        .then((draft) => {
-          if (draft) setReplyMarkdown(draft);
-        });
-    }
-  }, [isReplying, post.id]);
-
-  // Load existing edit draft when entering edit mode
-  useEffect(() => {
-    if (isEditing) {
-      void trpc.shudong.getDraft
-        .query({ shudongParentId: null, shudongPostId: post.id })
-        .then((draft) => {
-          if (draft) setEditMarkdown(draft);
-        });
-    }
-  }, [isEditing, post.id]);
-
   const handleCreateReply = async () => {
-    if (!replyMarkdown.trim()) {
-      toast.error("回复内容不能为空");
-      return;
-    }
-    setIsSubmittingReply(true);
-    try {
-      await trpc.shudong.createPost.mutate({
-        parentId: post.id,
-        markdown: replyMarkdown,
-        isAnonymous: replyIsAnon,
-      });
-      toast.success("回复成功");
-      setReplyMarkdown("");
-      setIsReplying(false);
-      setShowChildResponses(true);
-      if (refetchChildren) await refetchChildren();
-      if (onRefetch) onRefetch();
-    } finally {
-      setIsSubmittingReply(false);
-    }
+    await trpc.shudong.createPost.mutate({
+      parentId: post.id,
+      markdown: replyMarkdown,
+      isAnonymous: replyIsAnon,
+    });
+    toast.success("回复成功");
+    setReplyMarkdown("");
+    setIsReplying(false);
+    setShowChildResponses(true);
+    if (refetchChildren) await refetchChildren();
+    if (onRefetch) onRefetch();
   };
 
   const handleSaveEdit = async () => {
-    if (!editMarkdown.trim()) {
-      toast.error("内容不能为空");
-      return;
-    }
-    setIsSubmittingEdit(true);
-    try {
-      await trpc.shudong.updatePost.mutate({
-        postId: post.id,
-        markdown: editMarkdown,
-        ...(post.userIsAuthor ? { isAnonymous: editIsAnon } : {}),
-      });
-      toast.success("修改成功");
-      setIsEditing(false);
-      if (onRefetch) onRefetch();
-    } finally {
-      setIsSubmittingEdit(false);
-    }
+    await trpc.shudong.updatePost.mutate({
+      postId: post.id,
+      markdown: editMarkdown,
+      ...(post.userIsAuthor ? { isAnonymous: editIsAnon } : {}),
+    });
+    toast.success("修改成功");
+    setIsEditing(false);
+    if (onRefetch) onRefetch();
   };
 
   // Deleting root question navigates back to /shudong to prevent NOT_FOUND
@@ -472,78 +590,23 @@ export function ShudongPostItem({
       </Flex>
 
       {isEditing ? (
-        <VStack align="stretch" spacing={2.5} mb={3}>
-          <Autosaver
-            data={editMarkdown}
-            onSave={async (draft) => {
-              await trpc.shudong.saveDraft.mutate({
-                shudongParentId: null,
-                shudongPostId: post.id,
-                markdown: draft,
-              });
-            }}
-          />
-          <VStack spacing={1.5} align="stretch">
-            <Textarea
-              ref={editInputRef}
-              value={editMarkdown}
-              onChange={(e) => setEditMarkdown(e.target.value)}
-              onKeyDown={(e) => {
-                // Cmd/Ctrl + Enter shortcut for fast saving on desktop
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                  e.preventDefault();
-                  void handleSaveEdit();
-                }
-              }}
-              rows={3}
-            />
-            <Flex justify="space-between" align="center" wrap="wrap" gap={2}>
-              <ShudongEmojiBar
-                value={editMarkdown}
-                onChange={setEditMarkdown}
-                textareaRef={editInputRef}
-              />
-              <MarkdownSupport
-                fontSize="sm"
-                onClick={(e) => e.stopPropagation()}
-              />
-            </Flex>
-          </VStack>
-          <Flex justify="space-between" align="center" wrap="wrap" gap={2}>
-            {post.userIsAuthor && (
-              <FormControl display="flex" alignItems="center" w="auto">
-                <FormLabel
-                  htmlFor={`edit-anon-switch-${post.id}`}
-                  mb="0"
-                  fontSize="sm"
-                >
-                  <T>{editAnonLabel}</T>
-                </FormLabel>
-                <Switch
-                  id={`edit-anon-switch-${post.id}`}
-                  size="sm"
-                  isChecked={editIsAnon}
-                  onChange={(e) => setEditIsAnon(e.target.checked)}
-                />
-              </FormControl>
-            )}
-            <HStack spacing={2} ml="auto">
-              <Button size="sm" onClick={() => setIsEditing(false)}>
-                <T>取消</T>
-              </Button>
-              <Button
-                size="sm"
-                colorScheme="brand"
-                onClick={() => {
-                  void handleSaveEdit();
-                }}
-                isLoading={isSubmittingEdit}
-              >
-                <T>保存</T>
-              </Button>
-            </HStack>
-          </Flex>
-        </VStack>
+        <ShudongPostComposer
+          shudongParentId={null}
+          shudongPostId={post.id}
+          markdown={editMarkdown}
+          onMarkdownChange={setEditMarkdown}
+          isAnonymous={editIsAnon}
+          onAnonymousChange={setEditIsAnon}
+          showAnonymousSwitch={post.userIsAuthor}
+          anonymousLabel={editAnonLabel}
+          anonymousSwitchId={`edit-anon-switch-${post.id}`}
+          submitLabel="保存"
+          emptyError="内容不能为空"
+          rows={3}
+          containerProps={{ mb: 3 }}
+          onSubmit={handleSaveEdit}
+          onCancel={() => setIsEditing(false)}
+        />
       ) : (
         <Box
           className={styles.postBody}
@@ -684,14 +747,7 @@ export function ShudongPostItem({
                     if (isHomePage) {
                       void router.push(`/shudong/${post.id}?focus=reply`);
                     } else {
-                      setIsReplying((prev) => {
-                        const next = !prev;
-                        if (next) {
-                          // Focus textarea immediately after expanding
-                          setTimeout(() => replyInputRef.current?.focus(), 100);
-                        }
-                        return next;
-                      });
+                      setIsReplying((prev) => !prev);
                     }
                   }}
                 >
@@ -742,88 +798,31 @@ export function ShudongPostItem({
       )}
 
       {isReplying && (
-        <VStack
-          align="stretch"
-          spacing={2.5}
-          mt={3}
-          p={3.5}
-          bg="gray.50"
-          borderRadius="md"
-        >
-          <Autosaver
-            data={replyMarkdown}
-            onSave={async (draft) => {
-              await trpc.shudong.saveDraft.mutate({
-                shudongParentId: post.id,
-                shudongPostId: null,
-                markdown: draft,
-              });
-            }}
-          />
-          <VStack spacing={1.5} align="stretch">
-            <Textarea
-              ref={replyInputRef}
-              bg="white"
-              placeholder={
-                "写下你的回复" +
-                (!isMobile ? ` (${cmdOrCtrlChar()} + Enter 发送)` : "")
-              }
-              value={replyMarkdown}
-              onChange={(e) => setReplyMarkdown(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                  e.preventDefault();
-                  void handleCreateReply();
-                }
-              }}
-              rows={2}
-            />
-            <Flex justify="space-between" align="center" wrap="wrap" gap={2}>
-              <ShudongEmojiBar
-                value={replyMarkdown}
-                onChange={setReplyMarkdown}
-                textareaRef={replyInputRef}
-              />
-              <MarkdownSupport
-                fontSize="sm"
-                onClick={(e) => e.stopPropagation()}
-              />
-            </Flex>
-          </VStack>
-          <Flex justify="space-between" align="center">
-            <FormControl display="flex" alignItems="center" w="auto">
-              <FormLabel
-                htmlFor={`reply-anon-switch-${post.id}`}
-                mb="0"
-                fontSize="sm"
-              >
-                <T>匿名回复</T>
-              </FormLabel>
-              <Switch
-                id={`reply-anon-switch-${post.id}`}
-                size="sm"
-                isChecked={replyIsAnon}
-                onChange={(e) => setReplyIsAnon(e.target.checked)}
-              />
-            </FormControl>
-
-            <HStack spacing={2}>
-              <Button size="sm" onClick={() => setIsReplying(false)}>
-                <T>取消</T>
-              </Button>
-              <Button
-                size="sm"
-                colorScheme="brand"
-                onClick={() => {
-                  void handleCreateReply();
-                }}
-                isLoading={isSubmittingReply}
-              >
-                <T>发表</T>
-              </Button>
-            </HStack>
-          </Flex>
-        </VStack>
+        <ShudongPostComposer
+          shudongParentId={post.id}
+          shudongPostId={null}
+          markdown={replyMarkdown}
+          onMarkdownChange={setReplyMarkdown}
+          isAnonymous={replyIsAnon}
+          onAnonymousChange={setReplyIsAnon}
+          showAnonymousSwitch
+          anonymousLabel="匿名回复"
+          anonymousSwitchId={`reply-anon-switch-${post.id}`}
+          submitLabel="发表"
+          emptyError="回复内容不能为空"
+          rows={2}
+          placeholder="写下你的回复"
+          textareaBg="white"
+          autoFocus
+          containerProps={{
+            mt: 3,
+            p: 3.5,
+            bg: "gray.50",
+            borderRadius: "md",
+          }}
+          onSubmit={handleCreateReply}
+          onCancel={() => setIsReplying(false)}
+        />
       )}
 
       {/* Child response tree rendered with left border indentation */}
