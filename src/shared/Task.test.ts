@@ -34,13 +34,13 @@ describe("getTaskMarkdown", () => {
 
   it("shows the Asia/Shanghai expiry date", () => {
     const clock = sinon.useFakeTimers({
-      now: new Date("2026-09-15T12:00:00+08:00"),
+      now: new Date("2026-04-15T12:00:00+08:00"),
       toFake: ["Date"],
     });
     try {
-      const state = { commsExam: "2026-01-15T12:00:00+08:00" };
+      const state = { commsExam: "2025-10-15T12:00:00+08:00" };
       expect(md("study-comms", state)).to.include(
-        "**将于北京时间2026年10月1日过期**",
+        "**将于北京时间2026年5月1日过期**",
       );
     } finally {
       clock.restore();

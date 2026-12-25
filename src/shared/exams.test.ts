@@ -10,7 +10,7 @@ import {
 } from "./exams";
 import { UserState } from "./UserState";
 
-/** Parses a local Asia/Shanghai time like "2026-10-01T00:00:00". */
+/** Parses a local Asia/Shanghai time like "2026-05-01T00:00:00". */
 const sh = (local: string) => new Date(`${local}+08:00`);
 
 describe("getExamExpiryDate", () => {
@@ -22,19 +22,19 @@ describe("getExamExpiryDate", () => {
 
   // [last passed, expected expiry], both in Asia/Shanghai.
   const cases: [string, string][] = [
-    // At least 180 days before Oct 1: expires the same year.
-    ["2026-01-15T12:00:00", "2026-10-01T00:00:00"],
-    ["2026-04-04T00:00:00", "2026-10-01T00:00:00"], // exactly 180 days
-    // Less than 180 days before Oct 1: rolls to the next year.
-    ["2026-04-04T00:00:01", "2027-10-01T00:00:00"],
-    ["2026-09-15T12:00:00", "2027-10-01T00:00:00"],
-    // On or after Oct 1: the next year, never two years later.
-    ["2026-10-01T00:00:00", "2027-10-01T00:00:00"],
-    ["2026-12-25T12:00:00", "2027-10-01T00:00:00"],
-    // Leap years.
-    ["2027-10-01T00:00:00", "2028-10-01T00:00:00"],
-    ["2028-02-29T12:00:00", "2028-10-01T00:00:00"],
-    ["2028-04-04T00:00:01", "2029-10-01T00:00:00"],
+    // At least 180 days before May 1: expires the next May 1.
+    ["2025-10-15T12:00:00", "2026-05-01T00:00:00"],
+    ["2025-11-02T00:00:00", "2026-05-01T00:00:00"], // exactly 180 days
+    // Less than 180 days before May 1: rolls to the following year.
+    ["2025-11-02T00:00:01", "2027-05-01T00:00:00"],
+    ["2026-04-15T12:00:00", "2027-05-01T00:00:00"],
+    // On or after May 1: the next year, never two years later.
+    ["2026-05-01T00:00:00", "2027-05-01T00:00:00"],
+    ["2026-08-15T12:00:00", "2027-05-01T00:00:00"],
+    // Leap years (crossing Feb 29, 2028 shifts the 180-day cutoff to Nov 3).
+    ["2027-11-03T00:00:00", "2028-05-01T00:00:00"],
+    ["2027-11-03T00:00:01", "2029-05-01T00:00:00"],
+    ["2028-02-29T12:00:00", "2029-05-01T00:00:00"],
   ];
   for (const [passed, expiry] of cases) {
     it(`${passed} expires at ${expiry}`, () => {
@@ -47,15 +47,15 @@ describe("getExamExpiryDate", () => {
 
 describe("formatExamExpiryDate", () => {
   it("formats in Asia/Shanghai regardless of local timezone", () => {
-    expect(formatExamExpiryDate(new Date("2026-09-30T16:00:00Z"))).to.equal(
-      "2026年10月1日",
+    expect(formatExamExpiryDate(new Date("2026-04-30T16:00:00Z"))).to.equal(
+      "2026年5月1日",
     );
   });
 });
 
 describe("isExamExpired and isExamAboutToExpire", () => {
-  // Expires 2026-10-01 00:00 Asia/Shanghai (2026-09-30T16:00:00Z).
-  const passed = sh("2026-01-15T12:00:00").toISOString();
+  // Expires 2026-05-01 00:00 Asia/Shanghai (2026-04-30T16:00:00Z).
+  const passed = sh("2025-10-15T12:00:00").toISOString();
 
   it("treat missing or invalid dates as expired", () => {
     for (const d of [undefined, "", "invalid"]) {
@@ -64,17 +64,17 @@ describe("isExamExpired and isExamAboutToExpire", () => {
     }
   });
 
-  it("expire at Oct 1 00:00 Asia/Shanghai", () => {
+  it("expire at May 1 00:00 Asia/Shanghai", () => {
     const at = (iso: string) => isExamExpired(passed, new Date(iso));
-    void expect(at("2026-09-30T15:59:59.999Z")).to.be.false;
-    void expect(at("2026-09-30T16:00:00.000Z")).to.be.true;
+    void expect(at("2026-04-30T15:59:59.999Z")).to.be.false;
+    void expect(at("2026-04-30T16:00:00.000Z")).to.be.true;
   });
 
-  it("are about to expire from Sep 1 00:00 Asia/Shanghai", () => {
+  it("are about to expire from Apr 1 00:00 Asia/Shanghai", () => {
     const at = (iso: string) => isExamAboutToExpire(passed, new Date(iso));
-    void expect(at("2026-08-31T15:59:59.999Z")).to.be.false;
-    void expect(at("2026-08-31T16:00:00.000Z")).to.be.true;
-    void expect(at("2026-10-10T00:00:00.000Z")).to.be.true;
+    void expect(at("2026-03-31T15:59:59.999Z")).to.be.false;
+    void expect(at("2026-03-31T16:00:00.000Z")).to.be.true;
+    void expect(at("2026-05-10T00:00:00.000Z")).to.be.true;
   });
 });
 
@@ -82,7 +82,7 @@ describe("calculateExamsRequired", () => {
   let clock: sinon.SinonFakeTimers;
   beforeEach(() => {
     clock = sinon.useFakeTimers({
-      now: sh("2026-10-05T12:00:00"),
+      now: sh("2026-05-05T12:00:00"),
       toFake: ["Date"],
     });
   });
@@ -114,20 +114,20 @@ describe("calculateExamsRequired", () => {
     });
   });
 
-  it("applies the same Oct 1 rule to all three exams", () => {
+  it("applies the same May 1 rule to all three exams", () => {
     const required = (state: Pick<UserState, ExamStateKey>) =>
       Object.values(
         calculateExamsRequired({ state, features: { exams: true } }),
       );
 
     expect(required({})).to.deep.equal([true, true, true]);
-    // Expired on 2026-10-01.
+    // Expired on 2026-05-01.
     expect(
-      required(all(sh("2026-03-01T12:00:00").toISOString())),
+      required(all(sh("2025-10-15T12:00:00").toISOString())),
     ).to.deep.equal([true, true, true]);
-    // Valid until 2027-10-01.
+    // Valid until 2027-05-01.
     expect(
-      required(all(sh("2026-05-01T12:00:00").toISOString())),
+      required(all(sh("2025-12-01T12:00:00").toISOString())),
     ).to.deep.equal([false, false, false]);
   });
 });

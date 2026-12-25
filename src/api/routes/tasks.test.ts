@@ -133,11 +133,11 @@ describe("Tasks Route Impl", () => {
   });
 
   describe("createAutoTasks", () => {
-    // Asia/Shanghai, relative to `now`: `expiring` expires on 2026-10-01 so
-    // it's about to expire; `valid` expires on 2027-10-01.
-    const now = new Date("2026-09-15T12:00:00+08:00");
-    const expiring = "2026-01-15T12:00:00+08:00";
-    const valid = "2026-06-01T12:00:00+08:00";
+    // Asia/Shanghai, relative to `now`: `expiring` expires on 2026-05-01 so
+    // it's about to expire; `valid` expires on 2027-05-01.
+    const now = new Date("2026-04-15T12:00:00+08:00");
+    const expiring = "2025-10-15T12:00:00+08:00";
+    const valid = "2026-01-15T12:00:00+08:00";
     const exams = (d: string) => ({
       commsExam: d,
       handbookExam: d,
@@ -205,14 +205,14 @@ describe("Tasks Route Impl", () => {
       await mkMentorship(relational, false);
 
       const transactional = await mkUser({ state: exams(expiring) });
-      await mkMentorship(transactional, true, "2026-09-20T00:00:00+08:00");
+      await mkMentorship(transactional, true, "2026-04-20T00:00:00+08:00");
 
       const both = await mkUser({ state: exams(expiring) });
-      await mkMentorship(both, true, "2026-09-20T00:00:00+08:00");
+      await mkMentorship(both, true, "2026-04-20T00:00:00+08:00");
       await mkMentorship(both, false);
 
       const ended = await mkUser();
-      await mkMentorship(ended, false, "2026-09-10T00:00:00+08:00");
+      await mkMentorship(ended, false, "2026-04-10T00:00:00+08:00");
 
       const passed = await mkUser({ state: exams(valid) });
       await mkMentorship(passed, false);
@@ -230,7 +230,7 @@ describe("Tasks Route Impl", () => {
     it("closes pending tasks that are no longer needed", async () => {
       // Transactional-only mentors no longer need the handbook exam.
       const transactional = await mkUser({ state: exams(expiring) });
-      await mkMentorship(transactional, true, "2026-09-20T00:00:00+08:00");
+      await mkMentorship(transactional, true, "2026-04-20T00:00:00+08:00");
       await mkTask(transactional, "study-handbook");
 
       // Users who passed the exam or are out of scope.

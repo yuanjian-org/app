@@ -13,20 +13,20 @@ export type ExamStateKey =
 const shanghaiOffsetMs = 8 * 60 * 60 * 1000;
 const dayMs = 24 * 60 * 60 * 1000;
 
-// An exam expires on the first Oct 1 (Asia/Shanghai) at least this many days
+// An exam expires on the first May 1 (Asia/Shanghai) at least this many days
 // after the last pass, giving 6-18 months of validity.
 const minValidityDays = 180;
 
-// Exams are "about to expire" this many days before expiry (Sep 1).
+// Exams are "about to expire" this many days before expiry (Apr 1).
 const aboutToExpireDays = 30;
 
-/** Oct 1 00:00 Asia/Shanghai of the given year, in epoch ms. */
-function oct1(year: number): number {
-  return Date.UTC(year, 9, 1) - shanghaiOffsetMs;
+/** May 1 00:00 Asia/Shanghai of the given year, in epoch ms. */
+function may1(year: number): number {
+  return Date.UTC(year, 4, 1) - shanghaiOffsetMs;
 }
 
 /**
- * @returns the first Oct 1 00:00 Asia/Shanghai that is at least 180 days after
+ * @returns the first May 1 00:00 Asia/Shanghai that is at least 180 days after
  * `lastPassed`, or null if `lastPassed` is missing or invalid.
  */
 export function getExamExpiryDate(
@@ -36,7 +36,7 @@ export function getExamExpiryDate(
   const minExpiry = getTimestamp(lastPassed) + minValidityDays * dayMs;
   if (Number.isNaN(minExpiry)) return null;
   const year = new Date(minExpiry + shanghaiOffsetMs).getUTCFullYear();
-  return new Date(minExpiry > oct1(year) ? oct1(year + 1) : oct1(year));
+  return new Date(minExpiry > may1(year) ? may1(year + 1) : may1(year));
 }
 
 /** Formats a date as `YYYY年M月D日` in Asia/Shanghai. */

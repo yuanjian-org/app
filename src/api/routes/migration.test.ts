@@ -241,12 +241,12 @@ describe("migration.ts", () => {
         creatorUserId,
       ];
 
-      // Relative to `now`, in Asia/Shanghai: valid until 2027-10-01; about
-      // to expire on 2026-10-01; expired on 2025-10-01.
-      const now = new Date("2026-09-15T12:00:00+08:00");
-      const twoDaysAgo = "2026-09-13T12:00:00+08:00";
-      const aboutToExpire = "2026-01-15T12:00:00+08:00";
-      const expired = "2025-01-15T12:00:00+08:00";
+      // Relative to `now`, in Asia/Shanghai: valid until 2027-05-01; about
+      // to expire on 2026-05-01; expired on 2025-05-01.
+      const now = new Date("2026-04-15T12:00:00+08:00");
+      const twoDaysAgo = "2026-04-13T12:00:00+08:00";
+      const aboutToExpire = "2025-10-15T12:00:00+08:00";
+      const expired = "2024-10-15T12:00:00+08:00";
 
       await db.User.bulkCreate([
         {
