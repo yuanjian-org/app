@@ -6,7 +6,11 @@ import db from "../database/db";
 import sequelize from "../database/sequelize";
 import meetingSequelize from "../database/meetingSequelize";
 import * as tencentMeetingModule from "../TencentMeeting";
-import { migrateDatabase, restoreOriginalAiMinutes } from "./migration";
+import {
+  migrateDatabase,
+  migrateSpeakerStatsToPercentages,
+  restoreOriginalAiMinutes,
+} from "./migration";
 import { DISPLAYED_SUMMARY_KEY } from "./summaries";
 
 describe("migration.ts", () => {
@@ -262,7 +266,7 @@ describe("migration.ts", () => {
           },
         });
         expect(displayedFromDs?.markdown).to.equal(
-          "发言时长（分钟)：小明：20，小红：15\n" +
+          "发言时长：小明：57%，小红：43%\n" +
             "### 会议摘要\n\n\n本次会议讨论了进展。\n\n\n" +
             "**核心议题**\n\n\n- 推进实验。",
         );
@@ -271,25 +275,30 @@ describe("migration.ts", () => {
         });
         expect(untouchedRawDs?.markdown).to.equal(rawDsMarkdown);
 
-        // 1b. Edited ai_minutes (deletedLength > 0) is preserved as-is even
-        //     when ai_ds_minutes exists.
+        // 1b. Edited ai_minutes (deletedLength > 0) is preserved even when
+        //     ai_ds_minutes exists, with speaker stats backfilled to %.
         const displayedEdited = await db.Summary.findOne({
           where: {
             transcriptId: editedTranscriptId,
             key: DISPLAYED_SUMMARY_KEY,
           },
         });
-        expect(displayedEdited?.markdown).to.equal(editedAiMarkdown);
+        expect(displayedEdited?.markdown).to.equal(
+          "发言时长：小明：100%\n### 会议摘要\n\n用户脱敏后的内容。",
+        );
         expect(displayedEdited?.deletedLength).to.equal(12);
 
-        // 2. Legacy meeting without ai_ds_minutes copies ai_minutes as-is.
+        // 2. Legacy meeting without ai_ds_minutes copies ai_minutes and
+        //    backfills speaker stats to percentages.
         const displayedLegacy = await db.Summary.findOne({
           where: {
             transcriptId: legacyTranscriptId,
             key: DISPLAYED_SUMMARY_KEY,
           },
         });
-        expect(displayedLegacy?.markdown).to.equal(legacyFormattedMarkdown);
+        expect(displayedLegacy?.markdown).to.equal(
+          "发言时长：张三：100%\n### 会议摘要\n\n**历史会议**\n\n内容。",
+        );
         expect(displayedLegacy?.deletedLength).to.equal(5);
 
         // 3. Silent call left untouched (no DISPLAYED_SUMMARY_KEY created),
@@ -375,17 +384,19 @@ describe("migration.ts", () => {
           },
         });
         expect(upgradedDisplayed?.markdown).to.equal(
-          "发言时长（分钟)：张三：30\n" +
+          "发言时长：张三：100%\n" +
             "### 会议摘要\n\n\n补抓的 DS 摘要。\n\n\n" +
             "**补抓议题**\n\n\n- 补抓要点。",
         );
 
-        // Expired legacy ai_minutes remains intact, and its
-        // DISPLAYED_SUMMARY_KEY copy is untouched.
+        // Expired legacy ai_minutes remains intact (already backfilled to %),
+        // and its DISPLAYED_SUMMARY_KEY copy is untouched.
         const stillLegacy = await db.Summary.findOne({
           where: { transcriptId: legacyTranscriptId, key: "ai_minutes" },
         });
-        expect(stillLegacy?.markdown).to.equal(legacyFormattedMarkdown);
+        expect(stillLegacy?.markdown).to.equal(
+          "发言时长：张三：100%\n### 会议摘要\n\n**历史会议**\n\n内容。",
+        );
       } finally {
         if (prevSecretId === undefined) delete process.env.TM_SECRET_ID;
         else process.env.TM_SECRET_ID = prevSecretId;
@@ -399,6 +410,111 @@ describe("migration.ts", () => {
           legacyTranscriptId,
           silentTranscriptId,
         ];
+        await db.Summary.destroy({ where: { transcriptId: ids } });
+        await db.Transcript.destroy({ where: { id: ids } });
+        await db.Group.destroy({ where: { id: group.id } });
+      }
+    });
+
+    it("backfills legacy speaker stats in minutes to percentages", async () => {
+      const group = await db.Group.create({
+        name: `Migration Speaker Stats Group ${crypto.randomUUID()}`,
+        public: true,
+      });
+      const idStandard = `mig-sp-std-${crypto.randomUUID()}`;
+      const idOlder = `mig-sp-old-${crypto.randomUUID()}`;
+      const idZero = `mig-sp-zero-${crypto.randomUUID()}`;
+      const idAlreadyPct = `mig-sp-pct-${crypto.randomUUID()}`;
+      const now = new Date();
+
+      await db.Transcript.bulkCreate([
+        { id: idStandard, groupId: group.id, startedAt: now, endedAt: now },
+        { id: idOlder, groupId: group.id, startedAt: now, endedAt: now },
+        { id: idZero, groupId: group.id, startedAt: now, endedAt: now },
+        { id: idAlreadyPct, groupId: group.id, startedAt: now, endedAt: now },
+      ]);
+
+      const standardMd =
+        "发言时长（分钟)：导师：24，学生：30\n### 会议摘要\n\n内容";
+      const olderMd =
+        "*发言时长统计（分钟)* : 张三：20，李四：10\n### 会议摘要\n\n旧版";
+      const zeroMd = "发言时长（分钟)：小明：0，小红：0\n### 会议摘要\n\n短会";
+      const pctMd = "发言时长：小明：60%，小红：40%\n### 会议摘要\n\n已迁移";
+
+      await db.Summary.bulkCreate([
+        {
+          transcriptId: idStandard,
+          key: DISPLAYED_SUMMARY_KEY,
+          markdown: standardMd,
+          initialLength: standardMd.length + 10,
+          deletedLength: 10,
+        },
+        {
+          transcriptId: idOlder,
+          key: DISPLAYED_SUMMARY_KEY,
+          markdown: olderMd,
+          initialLength: olderMd.length,
+          deletedLength: 0,
+        },
+        {
+          transcriptId: idZero,
+          key: DISPLAYED_SUMMARY_KEY,
+          markdown: zeroMd,
+          initialLength: zeroMd.length,
+          deletedLength: 0,
+        },
+        {
+          transcriptId: idAlreadyPct,
+          key: DISPLAYED_SUMMARY_KEY,
+          markdown: pctMd,
+          initialLength: pctMd.length,
+          deletedLength: 0,
+        },
+      ]);
+
+      try {
+        await migrateSpeakerStatsToPercentages();
+
+        const standard = await db.Summary.findOne({
+          where: { transcriptId: idStandard, key: DISPLAYED_SUMMARY_KEY },
+        });
+        const expectedStandard =
+          "发言时长：学生：56%，导师：44%\n### 会议摘要\n\n内容";
+        expect(standard?.markdown).to.equal(expectedStandard);
+        expect(standard?.initialLength).to.equal(expectedStandard.length + 10);
+        expect(standard?.deletedLength).to.equal(10);
+
+        const older = await db.Summary.findOne({
+          where: { transcriptId: idOlder, key: DISPLAYED_SUMMARY_KEY },
+        });
+        const expectedOlder =
+          "发言时长：张三：67%，李四：33%\n### 会议摘要\n\n旧版";
+        expect(older?.markdown).to.equal(expectedOlder);
+        expect(older?.initialLength).to.equal(expectedOlder.length);
+
+        const zero = await db.Summary.findOne({
+          where: { transcriptId: idZero, key: DISPLAYED_SUMMARY_KEY },
+        });
+        const expectedZero = "### 会议摘要\n\n短会";
+        expect(zero?.markdown).to.equal(expectedZero);
+        expect(zero?.initialLength).to.equal(expectedZero.length);
+
+        const alreadyPct = await db.Summary.findOne({
+          where: { transcriptId: idAlreadyPct, key: DISPLAYED_SUMMARY_KEY },
+        });
+        expect(alreadyPct?.markdown).to.equal(pctMd);
+
+        // Re-running is idempotent.
+        await migrateSpeakerStatsToPercentages();
+        const standardAfterRerun = await db.Summary.findOne({
+          where: { transcriptId: idStandard, key: DISPLAYED_SUMMARY_KEY },
+        });
+        expect(standardAfterRerun?.markdown).to.equal(expectedStandard);
+        expect(standardAfterRerun?.initialLength).to.equal(
+          expectedStandard.length + 10,
+        );
+      } finally {
+        const ids = [idStandard, idOlder, idZero, idAlreadyPct];
         await db.Summary.destroy({ where: { transcriptId: ids } });
         await db.Transcript.destroy({ where: { id: ids } });
         await db.Group.destroy({ where: { id: group.id } });

@@ -290,7 +290,7 @@ describe("TencentMeeting", () => {
   });
 
   describe("getSpeakerStats", () => {
-    it("should return decoded speaker names and times in minutes", async () => {
+    it("should return decoded speaker names and raw times in ms", async () => {
       const fakeResponseData = {
         speaker_list: [
           {
@@ -322,9 +322,9 @@ describe("TencentMeeting", () => {
 
       expect(result).to.have.lengthOf(2);
       expect(result[0].speakerName).to.equal("Alice");
-      expect(result[0].totalTime).to.equal(2);
+      expect(result[0].totalTime).to.equal(120000);
       expect(result[1].speakerName).to.equal("Bob");
-      expect(result[1].totalTime).to.equal(1);
+      expect(result[1].totalTime).to.equal(60000);
 
       expect(requestStub.calledOnce).to.equal(true);
     });

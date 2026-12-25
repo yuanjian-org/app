@@ -23,7 +23,9 @@ import { computeDeletion, Summary, zSummary } from "../../shared/Summary";
 import { generalBadRequestError, notFoundError } from "../errors";
 import { checkPermissionForGroupHistory } from "./groups";
 import axios from "axios";
-import formatMeetingMinutes from "./formatMeetingMinutes";
+import formatMeetingMinutes, {
+  formatSpeakerStats,
+} from "./formatMeetingMinutes";
 import { Op, Transaction } from "sequelize";
 import moment from "moment";
 import sequelize from "../database/sequelize";
@@ -512,15 +514,5 @@ export async function backfillMissingDisplayedSummaries(
         );
       }),
     ),
-  );
-}
-
-function formatSpeakerStats(stats: SpeakerStats): string {
-  if (stats.length == 0) return "";
-  stats.sort((a, b) => b.totalTime - a.totalTime);
-  return (
-    "发言时长（分钟)：" +
-    stats.map((s) => `${s.speakerName}：${s.totalTime}`).join("，") +
-    "\n"
   );
 }

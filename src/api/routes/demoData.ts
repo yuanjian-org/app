@@ -479,7 +479,7 @@ const users: Record<string, DemoUser> = {
 };
 
 const summary1md = `
-发言时长（分钟)：导师：24，学生：30
+发言时长：学生：56%，导师：44%
 
 ### 会议摘要
 
@@ -538,7 +538,7 @@ const summary1md = `
 `;
 
 const summary2md = `
-发言时长（分钟)：导师：39，学生：48
+发言时长：学生：55%，导师：45%
 
 ### 会议待办
 
