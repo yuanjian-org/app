@@ -184,7 +184,10 @@ async function migrateDisplayedSummaries() {
 /**
  * Restores original raw `ai_minutes` content from Tencent Meeting API for
  * `AI_MINUTES_SUMMARY_KEY` rows that still hold formatted markdown, newest
- * first, within a bounded time budget.
+ * first, within a bounded time budget. When a transcript is also missing
+ * `AI_DS_MINUTES_KEY` and Tencent has `ai_ds_minutes` available, archives the
+ * raw `ai_ds_minutes` and upgrades unedited (`deletedLength = 0`)
+ * `DISPLAYED_SUMMARY_KEY` rows to the formatted DS summary.
  */
 export async function restoreOriginalAiMinutes() {
   if (!process.env.TM_SECRET_ID || !process.env.TM_SECRET_KEY) {
@@ -225,6 +228,15 @@ export async function restoreOriginalAiMinutes() {
     return;
   }
 
+  const existingDsRows = await db.Summary.findAll({
+    where: {
+      transcriptId: { [Op.in]: formattedRows.map((r) => r.transcriptId) },
+      key: AI_DS_MINUTES_KEY,
+    },
+    attributes: ["transcriptId"],
+  });
+  const existingDsIds = new Set(existingDsRows.map((r) => r.transcriptId));
+
   console.log(
     `Restoring raw ${AI_MINUTES_SUMMARY_KEY} for up to ` +
       `${formattedRows.length} transcript(s)...`,
@@ -243,7 +255,14 @@ export async function restoreOriginalAiMinutes() {
 
     const batch = formattedRows.slice(i, i + RESTORE_BATCH_SIZE);
     const outcomes = await Promise.all(
-      batch.map((row) => restoreSingleAiMinutes(row.transcriptId, tmUserIds)),
+      batch.map((row) =>
+        restoreSingleAiMinutes(
+          row.transcriptId,
+          row.markdown,
+          existingDsIds.has(row.transcriptId),
+          tmUserIds,
+        ),
+      ),
     );
     for (const ok of outcomes) {
       consecutiveFailures = ok ? 0 : consecutiveFailures + 1;
@@ -253,6 +272,8 @@ export async function restoreOriginalAiMinutes() {
 
 async function restoreSingleAiMinutes(
   transcriptId: string,
+  previousFormattedAi: string,
+  hasDsMinutes: boolean,
   tmUserIds: string[],
 ): Promise<boolean> {
   for (const tmUserId of tmUserIds) {
@@ -270,6 +291,41 @@ async function restoreSingleAiMinutes(
         { markdown: raw, initialLength: raw.length, deletedLength: 0 },
         { where: { transcriptId, key: AI_MINUTES_SUMMARY_KEY } },
       );
+
+      // Archive missing raw `AI_DS_MINUTES_KEY` using the same API response
+      // and upgrade unedited `DISPLAYED_SUMMARY_KEY` to formatted DS minutes.
+      if (!hasDsMinutes) {
+        const dsTxt = addrs.ai_ds_minutes?.find((a) => a.file_type === "txt");
+        if (dsTxt) {
+          const rawDs = await downloadUrl(dsTxt.download_address);
+          if (typeof rawDs === "string" && isRawMeetingMinutes(rawDs)) {
+            await db.Summary.findOrCreate({
+              where: { transcriptId, key: AI_DS_MINUTES_KEY },
+              defaults: {
+                markdown: rawDs,
+                initialLength: rawDs.length,
+                deletedLength: 0,
+              },
+            });
+            const formattedDs = formatMeetingMinutes(rawDs);
+            if (formattedDs.length > 0) {
+              const speakerPrefix =
+                previousFormattedAi.match(SPEAKER_STATS_PREFIX)?.[0] ?? "";
+              const displayed = speakerPrefix + formattedDs;
+              await db.Summary.update(
+                { markdown: displayed, initialLength: displayed.length },
+                {
+                  where: {
+                    transcriptId,
+                    key: DISPLAYED_SUMMARY_KEY,
+                    deletedLength: 0,
+                  },
+                },
+              );
+            }
+          }
+        }
+      }
       return true;
     } catch {
       continue;

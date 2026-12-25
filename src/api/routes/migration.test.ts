@@ -137,6 +137,7 @@ describe("migration.ts", () => {
       });
       const rawDsTranscriptId = `migration-raw-ds-${crypto.randomUUID()}`;
       const editedTranscriptId = `migration-edited-${crypto.randomUUID()}`;
+      const legacyDownloadId = `migration-legacy-dl-${crypto.randomUUID()}`;
       const legacyTranscriptId = `migration-legacy-${crypto.randomUUID()}`;
       const silentTranscriptId = `migration-silent-${crypto.randomUUID()}`;
       const now = new Date();
@@ -152,6 +153,12 @@ describe("migration.ts", () => {
           id: editedTranscriptId,
           groupId: group.id,
           startedAt: new Date(now.getTime() - 500),
+          endedAt: now,
+        },
+        {
+          id: legacyDownloadId,
+          groupId: group.id,
+          startedAt: new Date(now.getTime() - 750),
           endedAt: now,
         },
         {
@@ -209,6 +216,13 @@ describe("migration.ts", () => {
           markdown: editedAiMarkdown,
           initialLength: editedAiMarkdown.length + 12,
           deletedLength: 12,
+        },
+        {
+          transcriptId: legacyDownloadId,
+          key: AI_MINUTES_SUMMARY_KEY,
+          markdown: legacyFormattedMarkdown,
+          initialLength: legacyFormattedMarkdown.length,
+          deletedLength: 0,
         },
         {
           transcriptId: legacyTranscriptId,
@@ -309,6 +323,14 @@ describe("migration.ts", () => {
             { file_type: "txt", download_address: "http://example.com/raw1" },
           ],
         });
+        getAddrsStub.withArgs(legacyDownloadId, "h1").resolves({
+          ai_minutes: [
+            { file_type: "txt", download_address: "http://example.com/raw2" },
+          ],
+          ai_ds_minutes: [
+            { file_type: "txt", download_address: "http://example.com/ds2" },
+          ],
+        });
         getAddrsStub
           .withArgs(editedTranscriptId, "h1")
           .rejects(new Error("expired"));
@@ -317,10 +339,20 @@ describe("migration.ts", () => {
           .rejects(new Error("expired"));
 
         const restoredRawAi = "会议摘要\n\n原始标题\n原始正文。";
-        sinon
-          .stub(axios, "get")
+        const downloadedRawDs =
+          "会议摘要\n\n补抓的 DS 摘要。\n\n\n" +
+          "• 补抓议题\n\n - 补抓要点。\n\n\n" +
+          "会议待办\n\n暂无会议待办\n\n内容由 AI 生成，仅供参考";
+        const axiosStub = sinon.stub(axios, "get");
+        axiosStub
           .withArgs("http://example.com/raw1")
           .resolves({ data: restoredRawAi });
+        axiosStub
+          .withArgs("http://example.com/raw2")
+          .resolves({ data: restoredRawAi });
+        axiosStub
+          .withArgs("http://example.com/ds2")
+          .resolves({ data: downloadedRawDs });
 
         await restoreOriginalAiMinutes();
 
@@ -331,6 +363,24 @@ describe("migration.ts", () => {
           },
         });
         expect(restoredAi?.markdown).to.equal(restoredRawAi);
+
+        // Legacy unedited call without AI_DS_MINUTES_KEY archives raw DS
+        // minutes and upgrades DISPLAYED_SUMMARY_KEY with speaker stats.
+        const archivedDs = await db.Summary.findOne({
+          where: { transcriptId: legacyDownloadId, key: AI_DS_MINUTES_KEY },
+        });
+        expect(archivedDs?.markdown).to.equal(downloadedRawDs);
+        const upgradedDisplayed = await db.Summary.findOne({
+          where: {
+            transcriptId: legacyDownloadId,
+            key: DISPLAYED_SUMMARY_KEY,
+          },
+        });
+        expect(upgradedDisplayed?.markdown).to.equal(
+          "发言时长（分钟)：张三：30\n" +
+            "### 会议摘要\n\n\n补抓的 DS 摘要。\n\n\n" +
+            "**补抓议题**\n\n\n- 补抓要点。",
+        );
 
         // Expired legacy AI_MINUTES_SUMMARY_KEY remains intact, and its
         // DISPLAYED_SUMMARY_KEY copy is untouched.
@@ -350,6 +400,7 @@ describe("migration.ts", () => {
         const ids = [
           rawDsTranscriptId,
           editedTranscriptId,
+          legacyDownloadId,
           legacyTranscriptId,
           silentTranscriptId,
         ];
