@@ -204,4 +204,82 @@ describe("ustcStudents.validate", () => {
       expect(updatedUser?.menteeStatus).to.equal("活跃校友");
     });
   });
+
+  describe("case-insensitive email validation", () => {
+    let transaction: Transaction;
+
+    beforeEach(async () => {
+      transaction = await sequelize.transaction();
+    });
+
+    afterEach(async () => {
+      sinon.restore();
+      await transaction.rollback();
+    });
+
+    it("rejects mixed-case duplicate USTC email", async () => {
+      const slug = `DupCase-${Date.now()}`;
+      const existing = await db.User.create(
+        {
+          name: "Existing Student",
+          email: `${slug.toLowerCase()}@mail.ustc.edu.cn`,
+          roles: ["Mentee"],
+          menteeStatus: "现届学子",
+        },
+        { transaction },
+      );
+      const secondUser = await db.User.create(
+        { name: "Second User", roles: [] },
+        { transaction },
+      );
+
+      sinon
+        .stub(checkAndDeleteIdTokenModule, "checkAndDeleteIdToken")
+        .resolves();
+
+      let error: unknown;
+      try {
+        await validateImpl(
+          secondUser,
+          `${slug}@mail.ustc.edu.cn`,
+          "123456",
+          transaction,
+          "ustc",
+        );
+      } catch (e) {
+        error = e;
+      }
+
+      expect(error).to.be.instanceOf(TRPCError);
+      void expect(error).to.have.property(
+        "message",
+        "此邮箱已被其他账号验证。请联系用户管理员。",
+      );
+
+      const unchanged = await db.User.findByPk(secondUser.id, { transaction });
+      expect(unchanged?.roles).to.deep.equal([]);
+      void expect(unchanged?.email).to.be.null;
+      void expect(unchanged?.menteeStatus).to.be.null;
+      void expect(existing.id).to.be.a("string");
+    });
+
+    it("normalizes USTC email to lowercase when validating", async () => {
+      const user = await db.User.create(
+        { name: "Test User", roles: [] },
+        { transaction },
+      );
+      const mixedEmail = `Upper-${Date.now()}@MAIL.USTC.EDU.CN`;
+
+      sinon
+        .stub(checkAndDeleteIdTokenModule, "checkAndDeleteIdToken")
+        .resolves();
+
+      await validateImpl(user, mixedEmail, "123456", transaction, "ustc");
+
+      const updatedUser = await db.User.findByPk(user.id, { transaction });
+      expect(updatedUser?.email).to.equal(mixedEmail.toLowerCase());
+      expect(updatedUser?.roles).to.deep.equal(["Mentee"]);
+      expect(updatedUser?.menteeStatus).to.equal("现届学子");
+    });
+  });
 });

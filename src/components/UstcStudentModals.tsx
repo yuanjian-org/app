@@ -115,7 +115,7 @@ export function UstcStudentValidationModal({
   const { update } = useSession();
 
   const domain = "@mail.ustc.edu.cn";
-  const email = emailPrefix.trim() + domain;
+  const email = emailPrefix.trim().toLowerCase() + domain;
   const isEmailPrefixValid = emailPrefix.trim().length > 0;
   const isInputValid =
     isEmailPrefixValid && token.trim().length === tokenLength;
