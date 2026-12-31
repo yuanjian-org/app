@@ -15,7 +15,6 @@ import Calibration from "./models/Calibration";
 import InterviewFeedbackUpdateAttempt from "./models/InterviewFeedbackUpdateAttempt";
 import ChatRoom from "./models/ChatRoom";
 import ChatMessage from "./models/ChatMessage";
-import LandmarkAssessment from "./models/map/LandmarkAssessment";
 import MentorBooking from "./models/MentorBooking";
 import ScheduledNotification from "./models/ScheduledNotification";
 import EventLog from "./models/EventLog";
@@ -62,7 +61,6 @@ const db = {
   Calibration,
   ChatRoom,
   ChatMessage,
-  LandmarkAssessment,
   MentorBooking,
   ScheduledNotification,
   EventLog,
