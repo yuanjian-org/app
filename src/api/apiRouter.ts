@@ -15,7 +15,6 @@ import calibrations from "./routes/calibrations";
 import chat from "./routes/chats";
 import match from "./routes/match";
 import migration from "./routes/migration";
-import map from "./routes/map";
 import mentorBookings from "./routes/mentorBookings";
 import kudos from "./routes/kudos";
 import mentorSelections from "./routes/mentorSelections";
@@ -51,7 +50,6 @@ export const apiRouter = router({
   calibrations,
   chat,
   match,
-  map,
   migration,
   mentorBookings,
   kudos,
