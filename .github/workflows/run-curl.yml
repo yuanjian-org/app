@@ -46,5 +46,13 @@ jobs:
 
         for task in ${{ inputs.cron_tasks }}; do
           echo ">>> Running $task for ${{ matrix.hostname }}"
-          curl --fail-with-body -X POST -H "Authorization: Bearer ${AUTH_TOKEN}" "https://${{ matrix.hostname }}/api/v1/${task}"
+          curl \
+            --fail-with-body \
+            --connect-timeout 15 \
+            --retry 3 \
+            --retry-delay 5 \
+            --retry-all-errors \
+            -X POST \
+            -H "Authorization: Bearer ${AUTH_TOKEN}" \
+            "https://${{ matrix.hostname }}/api/v1/${task}"
         done
