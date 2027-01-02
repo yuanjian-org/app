@@ -7,34 +7,33 @@ import {
   Thead,
   Tbody,
   Text,
-  Link,
   Flex,
   Switch,
 } from "@chakra-ui/react";
 import Loader from "components/Loader";
-import { formatUserName } from "shared/strings/formatUserName";
-import { toPinyin } from "shared/strings/toPinyin";
 import trpc, { trpcNext } from "trpc";
 import { sectionSpacing } from "theme/metrics";
 import { displayName, isPermitted } from "shared/Role";
 import { useMyRoles } from "useMe";
-import User, { getUserUrl } from "shared/User";
+import User from "shared/User";
 import { InterviewerPreference } from "shared/UserPreference";
 import { UserProfile } from "shared/UserProfile";
-import NextLink from "next/link";
-import { ChevronRightIcon } from "@chakra-ui/icons";
 import { widePage } from "AppPage";
 import moment from "moment";
-import TruncatedTextWithTooltip from "components/TruncatedTextWithTooltip";
-import ExamPassDateText from "components/ExamPassDateText";
 import { optInInterviewerText } from "./preferences/[userId]";
-import { RoleTag } from "./mentors/manage";
 import getI18nProps from "components/getI18nProps";
 import T from "components/T";
+import {
+  UserContactCells,
+  UserContactHeaderCells,
+  UserDemographicsCells,
+  UserDemographicsHeaderCells,
+  UserExamCells,
+  UserExamHeaderCells,
+  UserNameAndRoleCells,
+  UserNameAndRoleHeaderCells,
+} from "components/UserStatsCells";
 
-/**
- * TODO: this file closely resembles manage/mentors/index.tsx. Dedupe?
- */
 export default widePage(() => {
   const { data: stats, refetch } =
     trpcNext.interviews.listInterviewerStats.useQuery();
@@ -58,12 +57,7 @@ export default widePage(() => {
               <Th>
                 <T>避免</T>
               </Th>
-              <Th>
-                <T>面试官</T>
-              </Th>
-              <Th>
-                <T>角色</T>
-              </Th>
+              <UserNameAndRoleHeaderCells nameLabel="面试官" />
               <Th>
                 <T>面试总量</T>
               </Th>
@@ -73,24 +67,9 @@ export default widePage(() => {
               <Th>
                 <T>面试限制</T>
               </Th>
-              <Th>
-                <T>性别</T>
-              </Th>
-              <Th>
-                <T>坐标</T>
-              </Th>
-              <Th>
-                <T>通讯原则评测</T>
-              </Th>
-              <Th>
-                <T>面试标准评测</T>
-              </Th>
-              <Th>
-                <T>微信</T>
-              </Th>
-              <Th>
-                <T>拼音（便于查找）</T>
-              </Th>
+              <UserDemographicsHeaderCells />
+              <UserExamHeaderCells secondExamLabel="面试标准评测" />
+              <UserContactHeaderCells />
             </Tr>
           </Thead>
 
@@ -145,10 +124,6 @@ function Row({
   const myRoles = useMyRoles();
   const canEdit = isPermitted(myRoles, "MentorshipAdmin");
 
-  const { data: state } = trpcNext.users.getUserState.useQuery({
-    userId: user.id,
-  });
-
   const limit = preference.limit;
 
   const saveAvoid = async (avoid: boolean) => {
@@ -169,25 +144,8 @@ function Row({
           onChange={(e) => saveAvoid(e.target.checked)}
         />
       </Td>
-      {/* 面试官 */}
-      <Td>
-        <Link as={NextLink} href={getUserUrl(user)}>
-          <Text
-            style={
-              avoid
-                ? { textDecoration: "line-through", color: "gray" }
-                : { fontWeight: "bold" }
-            }
-          >
-            {formatUserName(user.name)} <ChevronRightIcon />
-          </Text>
-        </Link>
-      </Td>
-
-      {/* 角色 */}
-      <Td>
-        <RoleTag roles={user.roles} />
-      </Td>
+      {/* 面试官与角色 */}
+      <UserNameAndRoleCells user={user} strikethrough={avoid} />
 
       {/* 面试总量 */}
       <Td>{interviews}</Td>
@@ -206,29 +164,14 @@ function Row({
         )}
       </Td>
 
-      {/* 性别 */}
-      <Td>{profile.性别}</Td>
+      {/* 性别与坐标 */}
+      <UserDemographicsCells profile={profile} />
 
-      {/* 坐标 */}
-      <Td>
-        <TruncatedTextWithTooltip text={profile.现居住地} />
-      </Td>
+      {/* 通讯原则与面试标准评测 */}
+      <UserExamCells userId={user.id} secondExamKey="menteeInterviewerExam" />
 
-      {/* 通讯原则评测 */}
-      <Td>{state && <ExamPassDateText lastPassed={state.commsExam} />}</Td>
-
-      {/* 面试标准评测 */}
-      <Td>
-        {state && <ExamPassDateText lastPassed={state.menteeInterviewerExam} />}
-      </Td>
-
-      {/* 微信 */}
-      <Td>{user.wechat}</Td>
-
-      {/* 拼音 */}
-      <Td translate="no" className="notranslate">
-        {toPinyin(user.name ?? "")}
-      </Td>
+      {/* 微信与拼音 */}
+      <UserContactCells user={user} />
     </Tr>
   );
 }

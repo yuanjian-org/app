@@ -1,5 +1,4 @@
 import {
-  Link,
   Table,
   Th,
   Tr,
@@ -17,30 +16,32 @@ import {
   Tooltip,
 } from "@chakra-ui/react";
 import Loader from "components/Loader";
-import { formatUserName } from "shared/strings/formatUserName";
-import { toPinyin } from "shared/strings/toPinyin";
 import { trpcNext } from "trpc";
 import { componentSpacing, pageMarginX } from "theme/metrics";
-import Role, { displayName, isPermitted } from "shared/Role";
-import NextLink from "next/link";
-import User, { getUserUrl } from "shared/User";
-import { ChevronRightIcon } from "@chakra-ui/icons";
+import { isPermitted } from "shared/Role";
+import User from "shared/User";
 import { UserProfile } from "shared/UserProfile";
 import { fullPage } from "AppPage";
 import { useState } from "react";
 import TruncatedTextWithTooltip from "components/TruncatedTextWithTooltip";
-import ExamPassDateText from "components/ExamPassDateText";
 import TopBar, { topBarPaddings } from "components/TopBar";
 import { okTextColor, warningTextColor } from "theme/colors";
 import { defaultMentorCapacity, MentorPreference } from "shared/UserPreference";
 import getI18nProps from "components/getI18nProps";
 import T from "components/T";
+import {
+  UserContactCells,
+  UserContactHeaderCells,
+  UserDemographicsCells,
+  UserDemographicsHeaderCells,
+  UserExamCells,
+  UserExamHeaderCells,
+  UserNameAndRoleCells,
+  UserNameAndRoleHeaderCells,
+} from "components/UserStatsCells";
 
 const title = "导师档案";
 
-/**
- * TODO: this file closely resembles interviewers.tsx. Dedupe?
- */
 export default fullPage(() => {
   const [showOnlyWithCapacity, setShowOnlyWithCapacity] = useState(false);
   const [showMatchState, setShowMatchState] = useState(false);
@@ -97,12 +98,7 @@ function Mentors({
       <Table size="sm">
         <Thead>
           <Tr>
-            <Th>
-              <T>导师</T>
-            </Th>
-            <Th>
-              <T>角色</T>
-            </Th>
+            <UserNameAndRoleHeaderCells nameLabel="导师" />
             {showMatchState && (
               <Th color="brand.c">
                 <T>交流反馈状态</T>
@@ -117,30 +113,15 @@ function Mentors({
             <Th>
               <T>剩余容量</T>
             </Th>
-            <Th>
-              <T>通讯原则评测</T>
-            </Th>
-            <Th>
-              <T>导师手册评测</T>
-            </Th>
+            <UserExamHeaderCells secondExamLabel="导师手册评测" />
             <Th>
               <T>已设偏好</T>
             </Th>
             <Th>
               <T>文字偏好</T>
             </Th>
-            <Th>
-              <T>性别</T>
-            </Th>
-            <Th>
-              <T>坐标</T>
-            </Th>
-            <Th>
-              <T>微信</T>
-            </Th>
-            <Th>
-              <T>拼音（便于查找）</T>
-            </Th>
+            <UserDemographicsHeaderCells />
+            <UserContactHeaderCells />
           </Tr>
         </Thead>
 
@@ -211,23 +192,6 @@ function cap(pref: MentorPreference): number {
   return pref.最多匹配学生 ?? defaultMentorCapacity;
 }
 
-export function RoleTag({ roles }: { roles: Role[] }) {
-  const { r, c }: { r: Role | null; c: string } = isPermitted(
-    roles,
-    "TransactionalMentor",
-  )
-    ? { r: "TransactionalMentor", c: "red" }
-    : isPermitted(roles, "SeniorMentor")
-      ? { r: "SeniorMentor", c: "blue" }
-      : isPermitted(roles, "Mentor")
-        ? { r: "Mentor", c: "teal" }
-        : isPermitted(roles, "Volunteer")
-          ? { r: "Volunteer", c: "orange" }
-          : { r: null, c: "grey" };
-
-  return r && <Tag colorScheme={c}>{displayName(r)}</Tag>;
-}
-
 function MentorRow({
   user,
   profile,
@@ -241,26 +205,13 @@ function MentorRow({
   profile: UserProfile;
   showMatchState: boolean;
 }) {
-  const { data: state } = trpcNext.users.getUserState.useQuery({
-    userId: user.id,
-  });
-
   const capacity = cap(preference);
   const isDefaultCapacity = preference.最多匹配学生 === undefined;
 
   return (
     <Tr _hover={{ bg: "white" }}>
-      {/* 导师 */}
-      <Td>
-        <Link as={NextLink} href={getUserUrl(user)}>
-          <b>{formatUserName(user.name, "formal")}</b> <ChevronRightIcon />
-        </Link>
-      </Td>
-
-      {/* 角色 */}
-      <Td>
-        <RoleTag roles={user.roles} />
-      </Td>
+      {/* 导师与角色 */}
+      <UserNameAndRoleCells user={user} />
 
       {/* 师生匹配状态 */}
       {showMatchState && <MentorMatchFeedbackStateCell mentorId={user.id} />}
@@ -277,11 +228,8 @@ function MentorRow({
       {/* 剩余容量 */}
       <Td>{capacity - mentorships}</Td>
 
-      {/* 通讯原则评测 */}
-      <Td>{state && <ExamPassDateText lastPassed={state.commsExam} />}</Td>
-
-      {/* 导师手册评测 */}
-      <Td>{state && <ExamPassDateText lastPassed={state.handbookExam} />}</Td>
+      {/* 通讯原则与导师手册评测 */}
+      <UserExamCells userId={user.id} secondExamKey="handbookExam" />
 
       {/* 已设偏好 */}
       <Td>
@@ -301,21 +249,11 @@ function MentorRow({
         <TruncatedTextWithTooltip text={preference.学生特质?.其他} />
       </Td>
 
-      {/* 性别 */}
-      <Td>{profile.性别}</Td>
+      {/* 性别与坐标 */}
+      <UserDemographicsCells profile={profile} />
 
-      {/* 坐标 */}
-      <Td>
-        <TruncatedTextWithTooltip text={profile.现居住地} />
-      </Td>
-
-      {/* 微信 */}
-      <Td>{user.wechat}</Td>
-
-      {/* 拼音 */}
-      <Td translate="no" className="notranslate">
-        {toPinyin(user.name ?? "")}
-      </Td>
+      {/* 微信与拼音 */}
+      <UserContactCells user={user} />
     </Tr>
   );
 }
