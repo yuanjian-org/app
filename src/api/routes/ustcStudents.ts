@@ -25,15 +25,25 @@ export async function validateImpl(
     throw noPermissionError("学生认证", email);
   }
 
-  if (!email.endsWith("@mail.ustc.edu.cn")) {
+  const normalizedEmail = email.trim().toLowerCase();
+  if (!normalizedEmail.endsWith("@mail.ustc.edu.cn")) {
     throw generalBadRequestError("邮箱必须是中科大邮箱。");
   }
 
   // Prevent transferring an already-verified USTC email across accounts to
-  // mint multiple Mentee accounts.
+  // mint multiple Mentee accounts (compare case-insensitively because email
+  // addresses are case-insensitive).
   const existing = await db.User.findOne({
     attributes: ["id"],
-    where: { email, id: { [Op.ne]: me.id } },
+    where: {
+      [Op.and]: [
+        sequelize.where(
+          sequelize.fn("LOWER", sequelize.col("email")),
+          normalizedEmail,
+        ),
+        { id: { [Op.ne]: me.id } },
+      ],
+    },
     transaction,
   });
   if (existing) {
@@ -56,6 +66,7 @@ export async function validateImpl(
 
   await user.update(
     {
+      email: normalizedEmail,
       roles: addRole(user.roles, "Mentee"),
       menteeStatus,
     },
